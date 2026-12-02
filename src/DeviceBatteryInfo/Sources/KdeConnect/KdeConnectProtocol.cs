@@ -14,7 +14,7 @@ internal static class KdeConnectProtocol
 {
     public const int ProtocolVersion = 8;
     public const int DefaultPort = 1716;
-    public const string DeviceName = "Macro Deck";
+    public static readonly string DeviceName = DeviceNameFor(Environment.MachineName);
 
     public const string IdentityType = "kdeconnect.identity";
     public const string PairType = "kdeconnect.pair";
@@ -22,6 +22,17 @@ internal static class KdeConnectProtocol
     public const string BatteryRequestType = "kdeconnect.battery.request";
 
     public const int MaxLineLength = 64 * 1024;
+
+    // The KDE Connect apps strip these characters from a device name and cut it at 32 characters.
+    private const string NameInvalidCharacters = "\"',;:.!?()[]<>";
+    private const int MaxNameLength = 32;
+
+    public static string DeviceNameFor(string computerName)
+    {
+        var computer = string.Concat(computerName.Where(c => !NameInvalidCharacters.Contains(c))).Trim();
+        var name = computer.Length == 0 ? "Macro Deck" : $"Macro Deck - {computer}";
+        return name[..Math.Min(name.Length, MaxNameLength)].TrimEnd();
+    }
 
     public static string Identity(string deviceId, string? targetDeviceId = null)
     {

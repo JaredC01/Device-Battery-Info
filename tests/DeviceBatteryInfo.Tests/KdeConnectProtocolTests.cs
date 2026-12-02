@@ -24,7 +24,7 @@ public sealed class KdeConnectProtocolTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(body.GetProperty("deviceId").GetString(), Is.EqualTo("0123456789abcdef0123456789abcdef"));
-            Assert.That(body.GetProperty("deviceName").GetString(), Is.EqualTo("Macro Deck"));
+            Assert.That(body.GetProperty("deviceName").GetString(), Is.EqualTo(KdeConnectProtocol.DeviceNameFor(Environment.MachineName)).And.StartWith("Macro Deck"));
             Assert.That(body.GetProperty("deviceType").GetString(), Is.EqualTo("desktop"));
             Assert.That(body.GetProperty("protocolVersion").GetInt32(), Is.EqualTo(8));
             Assert.That(body.GetProperty("incomingCapabilities").EnumerateArray().Select(e => e.GetString()), Is.EqualTo(new[] { "kdeconnect.battery" }));
@@ -32,6 +32,21 @@ public sealed class KdeConnectProtocolTests
             Assert.That(body.GetProperty("targetDeviceId").GetString(), Is.EqualTo("fedcba9876543210fedcba9876543210"));
             Assert.That(body.GetProperty("targetProtocolVersion").GetInt32(), Is.EqualTo(8));
         }
+    }
+
+    [TestCase("DESKTOP-8LOT4IG", "Macro Deck - DESKTOP-8LOT4IG")]
+    [TestCase("Johannes's (Mac).", "Macro Deck - Johanness Mac")]
+    [TestCase("Johanness-MacBook-Pro-Workstation", "Macro Deck - Johanness-MacBook-P")]
+    [TestCase("Johannes-MacBook-Pro-Workstation", "Macro Deck - Johannes-MacBook-Pr")]
+    [TestCase("Mac Book               x", "Macro Deck - Mac Book")]
+    [TestCase("()", "Macro Deck")]
+    [TestCase("", "Macro Deck")]
+    public void The_name_carries_the_computer_and_survives_the_apps_name_filter(string computer, string expected)
+    {
+        var name = KdeConnectProtocol.DeviceNameFor(computer);
+
+        Assert.That(name, Is.EqualTo(expected));
+        Assert.That(name, Has.Length.AtMost(32));
     }
 
     [Test]

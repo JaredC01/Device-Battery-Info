@@ -136,8 +136,9 @@ as a Bluetooth device.
 
 A KDE Connect device is any phone, tablet or computer running the [KDE Connect](https://kdeconnect.kde.org/)
 app (an Android phone, say, or a Linux laptop) on the same network as Macro Deck. The plugin talks to the
-app itself and pairs with it as a device called "Macro Deck", so nothing needs to be installed on the
-computer, and a KDE Connect desktop app that is already running there does not get in the way. The device pushes every change of its level
+app itself and pairs with it as a device named after the computer (for example
+"Macro Deck - DESKTOP-1234"), so nothing needs to be installed on the computer, and a KDE Connect desktop
+app that is already running there does not get in the way. The device pushes every change of its level
 and charging state, so a reading is never older than the last change. The connection is outbound only
 and the device is found by mDNS, which on Windows goes through the system's own DNS client, so no
 firewall rule is needed there. If the device's battery saver stops the KDE Connect app in the

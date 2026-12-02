@@ -153,7 +153,7 @@ public sealed class KdeConnectLinkTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(link.Peer, Is.EqualTo(new KdeConnectPeer(phone.Identity.DeviceId, "Test Phone", "phone")));
-            Assert.That(side.PlainIdentity.GetProperty("deviceName").GetString(), Is.EqualTo("Macro Deck"));
+            Assert.That(side.PlainIdentity.GetProperty("deviceName").GetString(), Is.EqualTo(KdeConnectProtocol.DeviceName));
             Assert.That(side.PlainIdentity.GetProperty("targetDeviceId").GetString(), Is.EqualTo(phone.Identity.DeviceId));
             Assert.That(side.TheirIdentity.GetProperty("body").GetProperty("deviceId").GetString(), Is.EqualTo(macroDeck.DeviceId));
             Assert.That(KdeConnectProtocol.ParseBattery(packet!), Is.EqualTo(BatteryReading.FromPercent(64, BatteryStatus.Charging)));
