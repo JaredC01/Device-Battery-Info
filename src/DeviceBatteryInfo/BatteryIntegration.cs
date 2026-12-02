@@ -2,6 +2,7 @@ using DeviceBatteryInfo.Actions;
 using DeviceBatteryInfo.ConfigFlow;
 using DeviceBatteryInfo.Core;
 using DeviceBatteryInfo.HostBatteries;
+using DeviceBatteryInfo.Sources.KdeConnect;
 using DeviceBatteryInfo.Variables;
 using MacroDeck.Localization;
 using MacroDeck.Plugin.Hosting.Integrations.HostApis;
@@ -21,6 +22,7 @@ public sealed partial class BatteryIntegration(
     DeviceCatalog catalog,
     DeviceModelCatalog models,
     IDeviceDiscovery discovery,
+    IKdeConnectPairer kdeConnectPairer,
     DeviceAccessProblems accessProblems,
     HostBatteryPublisher hostBatteries,
     ILogger logger
@@ -38,6 +40,7 @@ public sealed partial class BatteryIntegration(
     private readonly DeviceCatalog _catalog = catalog;
     private readonly DeviceModelCatalog _models = models;
     private readonly IDeviceDiscovery _discovery = discovery;
+    private readonly IKdeConnectPairer _kdeConnectPairer = kdeConnectPairer;
     private readonly DeviceAccessProblems _accessProblems = accessProblems;
     private readonly HostBatteryPublisher _hostBatteries = hostBatteries;
     private readonly ILogger _logger = logger.ForContext<BatteryIntegration>();
@@ -52,7 +55,7 @@ public sealed partial class BatteryIntegration(
     public bool AllowsMultipleConfigurations => true;
 
     public IConfigFlow CreateConfigFlow() =>
-        new DeviceConfigFlow(_discovery, _models, _catalog.Devices, _logger);
+        new DeviceConfigFlow(_discovery, _models, _catalog.Devices, _kdeConnectPairer, _logger);
 
     public async Task InitializeAsync(IIntegrationContext context)
     {

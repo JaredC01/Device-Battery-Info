@@ -10,6 +10,10 @@ public interface IDeviceDiscovery
         CancellationToken cancellationToken
     );
 
+    Task<IReadOnlyList<KdeConnectDeviceCandidate>> ListKdeConnectDevicesAsync(
+        CancellationToken cancellationToken
+    ) => Task.FromResult<IReadOnlyList<KdeConnectDeviceCandidate>>([]);
+
     // Not used by any picker today; kept for a future "scan for supported devices" step.
     Task<IReadOnlyList<DiscoveredHidDevice>> ListHidDevicesAsync(
         CancellationToken cancellationToken
@@ -24,6 +28,14 @@ public sealed record DiscoveredHidDevice(
 );
 
 public sealed record BluetoothDeviceCandidate(string Name, int? Percent);
+
+// Addresses are host:port, in the order to try them.
+public sealed record KdeConnectDeviceCandidate(
+    string DeviceId,
+    string Name,
+    string Type,
+    IReadOnlyList<string> Addresses
+);
 
 public sealed record AndroidDeviceCandidate(
     string Serial,

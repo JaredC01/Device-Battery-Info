@@ -292,6 +292,9 @@
     <data name="ConfigFlow.Device.Category.Bluetooth" xml:space="preserve">
         <value>Bluetooth device</value>
     </data>
+    <data name="ConfigFlow.Device.Category.KdeConnect" xml:space="preserve">
+        <value>KDE Connect device</value>
+    </data>
     <data name="ConfigFlow.Device.Category.System" xml:space="preserve">
         <value>This computer</value>
     </data>
@@ -360,6 +363,54 @@
     </data>
     <data name="ConfigFlow.Device.BluetoothNameCustom.Description" xml:space="preserve">
         <value>Overrides the list above when filled in. Use this for a device that is not connected right now - it must match the name exactly as your system shows it.</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectDevice.Label" xml:space="preserve">
+        <value>Device</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectDevice.ListDescription" xml:space="preserve">
+        <value>Devices on this network with the KDE Connect app open. Not listed? Enter its address below.</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectDevice.Option" xml:space="preserve">
+        <value>{name}</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectDevice.OptionNotFound" xml:space="preserve">
+        <value>{name} (not found right now)</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectHost.Label" xml:space="preserve">
+        <value>Address</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectHost.Description" xml:space="preserve">
+        <value>No KDE Connect device was found on this network. Open the KDE Connect app on the device and reopen this step, or enter the device's IP address.</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectHostCustom.Label" xml:space="preserve">
+        <value>Or enter an address manually</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectHostCustom.Description" xml:space="preserve">
+        <value>Overrides the list above when filled in. The device is then always reached at this IP address instead of being looked up on the network.</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectPair.Title" xml:space="preserve">
+        <value>Pair with {name}</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectPair.Description" xml:space="preserve">
+        <value>Accept the pairing request from "Macro Deck" in the KDE Connect app on {name}. Check that it shows the code below, then select Continue.</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectPair.Code" xml:space="preserve">
+        <value>Code</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectPair.Waiting" xml:space="preserve">
+        <value>{name} has not accepted the request yet. Accept it in the KDE Connect app, then select Continue.</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectPair.Expired" xml:space="preserve">
+        <value>The request timed out, so a new one was sent. Check the new code and accept it on the device.</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectPair.Rejected" xml:space="preserve">
+        <value>The pairing request was declined on the device.</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectPair.Lost" xml:space="preserve">
+        <value>The connection to the device was lost. Try again.</value>
+    </data>
+    <data name="ConfigFlow.Device.KdeConnectPair.ConnectFailed" xml:space="preserve">
+        <value>Could not connect to the device. Make sure the KDE Connect app is open on it and that it is on the same network as this computer.</value>
     </data>
     <data name="ConfigFlow.Device.Kind.Label" xml:space="preserve">
         <value>Icon</value>

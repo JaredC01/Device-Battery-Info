@@ -16,6 +16,10 @@ internal static class DeviceConfigKeys
     public const string AdbAddressCustom = "adbAddressCustom";
     public const string BluetoothName = "bluetoothName";
     public const string BluetoothNameCustom = "bluetoothNameCustom";
+    public const string KdeConnectDevice = "kdeConnectDevice";
+    public const string KdeConnectHost = "kdeConnectHost";
+    public const string KdeConnectIdentity = "kdeConnectIdentity";
+    public const string KdeConnectPeerCertificate = "kdeConnectPeerCertificate";
     public const string Kind = "kind";
     // Bluetooth entries written before adb devices had an icon choice stored their kind here.
     public const string LegacyBluetoothKind = "bluetoothKind";
@@ -23,6 +27,7 @@ internal static class DeviceConfigKeys
     public const string TypeSystem = "system";
     public const string TypeAdbPhone = "adb-phone";
     public const string TypeBluetooth = "bluetooth";
+    public const string TypeKdeConnect = "kde-connect";
 
     public const string TypeCatalog = "catalog";
 
@@ -33,6 +38,7 @@ internal static class DeviceConfigKeys
         {
             TypeSystem => DeviceType.System,
             TypeBluetooth => DeviceType.Bluetooth,
+            TypeKdeConnect => DeviceType.KdeConnect,
             TypeCatalog => DeviceType.Catalog,
             _ => DeviceType.AdbPhone,
         };
@@ -43,6 +49,7 @@ internal static class DeviceConfigKeys
             CategoryOther => null,
             TypeSystem => DeviceType.System,
             TypeBluetooth => DeviceType.Bluetooth,
+            TypeKdeConnect => DeviceType.KdeConnect,
             _ => DeviceType.AdbPhone,
         };
 
@@ -54,6 +61,7 @@ internal static class DeviceConfigKeys
         {
             DeviceType.System => TypeSystem,
             DeviceType.Bluetooth => TypeBluetooth,
+            DeviceType.KdeConnect => TypeKdeConnect,
             DeviceType.Catalog => TypeCatalog,
             _ => TypeAdbPhone,
         };

@@ -1,4 +1,5 @@
 using DeviceBatteryInfo.Core;
+using DeviceBatteryInfo.Sources.KdeConnect;
 using MacroDeck.Localization;
 using MacroDeck.Sdk.Actions;
 using MacroDeck.Sdk.ConfigFlow;
@@ -10,12 +11,14 @@ internal sealed class DeviceConfigFlow(
     IDeviceDiscovery discovery,
     DeviceModelCatalog models,
     IReadOnlyList<BatterySlot> currentDevices,
+    IKdeConnectPairer kdeConnect,
     ILogger logger
 ) : IConfigFlow
 {
     private const string StepBasics = "basics";
     private const string StepOther = "other";
     private const string StepDetails = "details";
+    private const string StepPair = "pair";
 
     private const string AddingADeviceDocUrl =
         "https://github.com/PyFlat-JR/Device-Battery-Info/blob/main/docs/adding-a-device.md";
@@ -38,6 +41,9 @@ internal sealed class DeviceConfigFlow(
     ];
 
     private readonly Dictionary<string, string?> _draft = new(StringComparer.Ordinal);
+    private IReadOnlyList<KdeConnectDeviceCandidate> _kdeConnectDevices = [];
+    private IKdeConnectPairingSession? _pairing;
+    private KdeConnectPairing? _paired;
 
     public Task<ConfigFlowResult> StartAsync(
         IConfigFlowContext context,
@@ -141,8 +147,13 @@ internal sealed class DeviceConfigFlow(
                     );
                 }
 
-                return Complete(name, type);
+                return type == DeviceType.KdeConnect
+                    ? await BeginPairingAsync(name, editing, cancellationToken)
+                    : Complete(name, type);
             }
+
+            case StepPair:
+                return await ContinuePairingAsync(name, editing, cancellationToken);
 
             default:
                 return ConfigFlowResult.Error(
@@ -167,6 +178,14 @@ internal sealed class DeviceConfigFlow(
             case DeviceType.Bluetooth when ResolvedBluetoothName() is not { Length: > 0 }:
                 errors[DeviceConfigKeys.BluetoothName] = MacroDeckStrings.Validation.Required(
                     Strings.ConfigFlow.Device.BluetoothName.Label()
+                );
+                break;
+
+            case DeviceType.KdeConnect
+                when Draft(DeviceConfigKeys.KdeConnectHost) is null
+                    && Draft(DeviceConfigKeys.KdeConnectDevice) is null:
+                errors[DeviceConfigKeys.KdeConnectHost] = MacroDeckStrings.Validation.Required(
+                    Strings.ConfigFlow.Device.KdeConnectHost.Label()
                 );
                 break;
         }
@@ -203,6 +222,16 @@ internal sealed class DeviceConfigFlow(
                 );
                 values[DeviceConfigKeys.Kind] = ConfigFlowValue.Plain(ResolvedKind(type));
                 break;
+
+            case DeviceType.KdeConnect when _paired is { } paired:
+                values[DeviceConfigKeys.KdeConnectDevice] = ConfigFlowValue.Plain(paired.DeviceId);
+                values[DeviceConfigKeys.KdeConnectHost] = ConfigFlowValue.Plain(paired.Host ?? "");
+                values[DeviceConfigKeys.KdeConnectIdentity] = ConfigFlowValue.Secret(paired.Identity);
+                values[DeviceConfigKeys.KdeConnectPeerCertificate] = ConfigFlowValue.Plain(
+                    paired.PeerCertificate
+                );
+                values[DeviceConfigKeys.Kind] = ConfigFlowValue.Plain(ResolvedKind(type));
+                break;
         }
 
         logger.Information(
@@ -230,6 +259,11 @@ internal sealed class DeviceConfigFlow(
             {
                 Value = DeviceConfigKeys.TypeBluetooth,
                 Label = Strings.ConfigFlow.Device.Category.Bluetooth(),
+            },
+            new ActionParameterOption
+            {
+                Value = DeviceConfigKeys.TypeKdeConnect,
+                Label = Strings.ConfigFlow.Device.Category.KdeConnect(),
             },
             new ActionParameterOption
             {
@@ -414,6 +448,54 @@ internal sealed class DeviceConfigFlow(
                 fields.Add(KindField(type));
                 break;
             }
+
+            case DeviceType.KdeConnect:
+            {
+                _kdeConnectDevices = await DiscoverAsync(
+                    discovery.ListKdeConnectDevicesAsync,
+                    "KDE Connect",
+                    cancellationToken
+                );
+                var options = KdeConnectOptions(editing);
+                if (options.Length > 0)
+                {
+                    var selected = Draft(DeviceConfigKeys.KdeConnectDevice);
+                    fields.Add(
+                        ActionParameter.Choice(
+                            DeviceConfigKeys.KdeConnectDevice,
+                            options,
+                            label: Strings.ConfigFlow.Device.KdeConnectDevice.Label(),
+                            description: Strings.ConfigFlow.Device.KdeConnectDevice.ListDescription(),
+                            defaultValue: options.Any(o => o.Value == selected)
+                                ? selected
+                                : options[0].Value,
+                            required: true
+                        )
+                    );
+                    advanced.Add(
+                        CustomField(
+                            DeviceConfigKeys.KdeConnectHost,
+                            Strings.ConfigFlow.Device.KdeConnectHostCustom.Label(),
+                            Strings.ConfigFlow.Device.KdeConnectHostCustom.Description()
+                        )
+                    );
+                }
+                else
+                {
+                    fields.Add(
+                        ActionParameter.Text(
+                            DeviceConfigKeys.KdeConnectHost,
+                            label: Strings.ConfigFlow.Device.KdeConnectHost.Label(),
+                            description: Strings.ConfigFlow.Device.KdeConnectHost.Description(),
+                            placeholder: "192.168.1.42",
+                            defaultValue: Draft(DeviceConfigKeys.KdeConnectHost)
+                        )
+                    );
+                }
+
+                fields.Add(KindField(type));
+                break;
+            }
         }
 
         return new ConfigFlowStep
@@ -480,8 +562,195 @@ internal sealed class DeviceConfigFlow(
     private string ResolvedKind(DeviceType type) =>
         Draft(DeviceConfigKeys.Kind)
         ?? DeviceConfigKeys.KindValue(
-            type == DeviceType.Bluetooth ? BatterySourceKind.Headset : BatterySourceKind.Phone
+            type switch
+            {
+                DeviceType.Bluetooth => BatterySourceKind.Headset,
+                DeviceType.KdeConnect => KdeConnectKind(
+                    _kdeConnectDevices.Count > 0 ? _kdeConnectDevices[0].Type : null
+                ),
+                _ => BatterySourceKind.Phone,
+            }
         );
+
+    private static BatterySourceKind KdeConnectKind(string? deviceType) =>
+        deviceType switch
+        {
+            "tablet" => BatterySourceKind.Tablet,
+            "desktop" or "laptop" or "tv" => BatterySourceKind.Other,
+            _ => BatterySourceKind.Phone,
+        };
+
+    private ActionParameterOption[] KdeConnectOptions(BatterySlot? editing)
+    {
+        var options = _kdeConnectDevices
+            .Select(d => new ActionParameterOption
+            {
+                Value = d.DeviceId,
+                Label = Strings.ConfigFlow.Device.KdeConnectDevice.Option(d.Name),
+            })
+            .ToList();
+        if (
+            editing?.KdeConnect is { Host: null } saved
+            && options.All(o => o.Value != saved.DeviceId)
+        )
+        {
+            options.Insert(
+                0,
+                new ActionParameterOption
+                {
+                    Value = saved.DeviceId,
+                    Label = Strings.ConfigFlow.Device.KdeConnectDevice.OptionNotFound(
+                        editing.DisplayName
+                    ),
+                }
+            );
+        }
+
+        return [.. options];
+    }
+
+    private async Task<ConfigFlowResult> BeginPairingAsync(
+        string name,
+        BatterySlot? editing,
+        CancellationToken cancellationToken
+    )
+    {
+        var host = Draft(DeviceConfigKeys.KdeConnectHost)?.Trim();
+        var deviceId = host is null ? Draft(DeviceConfigKeys.KdeConnectDevice) : null;
+
+        if (
+            editing?.KdeConnect is { } saved
+            && (host is null ? saved.Host is null && saved.DeviceId == deviceId : saved.Host == host)
+        )
+        {
+            _paired = saved;
+            return Complete(name, DeviceType.KdeConnect);
+        }
+
+        IReadOnlyList<string> addresses = host is not null
+            ? [host]
+            : _kdeConnectDevices.FirstOrDefault(d => d.DeviceId == deviceId)?.Addresses ?? [];
+
+        await EndPairingAsync();
+        try
+        {
+            _pairing = await kdeConnect.BeginAsync(addresses, deviceId, cancellationToken);
+        }
+        catch (KdeConnectException exception)
+        {
+            logger.Warning("KDE Connect pairing could not start: {Error}", exception.Message);
+            return ConfigFlowResult.Error(
+                await BuildDetailsStepAsync(name, DeviceType.KdeConnect, editing, cancellationToken),
+                Strings.ConfigFlow.Device.KdeConnectPair.ConnectFailed()
+            );
+        }
+
+        return ConfigFlowResult.Step(BuildPairStep(_pairing));
+    }
+
+    private async Task<ConfigFlowResult> ContinuePairingAsync(
+        string name,
+        BatterySlot? editing,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_pairing is not { } pairing)
+        {
+            return ConfigFlowResult.Step(
+                await BuildDetailsStepAsync(name, DeviceType.KdeConnect, editing, cancellationToken)
+            );
+        }
+
+        switch (pairing.State)
+        {
+            case KdeConnectPairingState.Accepted:
+                _paired = pairing.ToPairing(Draft(DeviceConfigKeys.KdeConnectHost)?.Trim());
+                await EndPairingAsync();
+                return Complete(name, DeviceType.KdeConnect);
+
+            case KdeConnectPairingState.Waiting when pairing.RequestExpired:
+                try
+                {
+                    await pairing.RequestAgainAsync(cancellationToken);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    return await PairingFailedAsync(
+                        name,
+                        editing,
+                        Strings.ConfigFlow.Device.KdeConnectPair.Lost(),
+                        cancellationToken
+                    );
+                }
+
+                return ConfigFlowResult.Error(
+                    BuildPairStep(pairing),
+                    Strings.ConfigFlow.Device.KdeConnectPair.Expired()
+                );
+
+            case KdeConnectPairingState.Waiting:
+                return ConfigFlowResult.Error(
+                    BuildPairStep(pairing),
+                    Strings.ConfigFlow.Device.KdeConnectPair.Waiting(pairing.Peer.Name)
+                );
+
+            case KdeConnectPairingState.Rejected:
+                return await PairingFailedAsync(
+                    name,
+                    editing,
+                    Strings.ConfigFlow.Device.KdeConnectPair.Rejected(),
+                    cancellationToken
+                );
+
+            default:
+                return await PairingFailedAsync(
+                    name,
+                    editing,
+                    Strings.ConfigFlow.Device.KdeConnectPair.Lost(),
+                    cancellationToken
+                );
+        }
+    }
+
+    private async Task<ConfigFlowResult> PairingFailedAsync(
+        string name,
+        BatterySlot? editing,
+        LocalizedText message,
+        CancellationToken cancellationToken
+    )
+    {
+        await EndPairingAsync();
+        return ConfigFlowResult.Error(
+            await BuildDetailsStepAsync(name, DeviceType.KdeConnect, editing, cancellationToken),
+            message
+        );
+    }
+
+    private static ConfigFlowStep BuildPairStep(IKdeConnectPairingSession pairing) =>
+        new()
+        {
+            StepId = StepPair,
+            Fields = [],
+            Title = Strings.ConfigFlow.Device.KdeConnectPair.Title(pairing.Peer.Name),
+            Description = Strings.ConfigFlow.Device.KdeConnectPair.Description(pairing.Peer.Name),
+            Values =
+            [
+                new ConfigFlowCopyValue
+                {
+                    Label = Strings.ConfigFlow.Device.KdeConnectPair.Code(),
+                    Value = pairing.VerificationKey,
+                },
+            ],
+        };
+
+    private async Task EndPairingAsync()
+    {
+        if (_pairing is { } pairing)
+        {
+            _pairing = null;
+            await pairing.DisposeAsync();
+        }
+    }
 
     private string? ResolvedBluetoothName() =>
         Draft(DeviceConfigKeys.BluetoothNameCustom) ?? Draft(DeviceConfigKeys.BluetoothName);
@@ -535,7 +804,9 @@ internal sealed class DeviceConfigFlow(
         _draft[DeviceConfigKeys.Category] = DeviceConfigKeys.TypeToCategory(slot.Type);
         _draft[DeviceConfigKeys.AdbAddress] = slot.AdbAddress;
         _draft[DeviceConfigKeys.BluetoothName] = slot.BluetoothFriendlyName;
-        if (slot.Type is DeviceType.Bluetooth or DeviceType.AdbPhone)
+        _draft[DeviceConfigKeys.KdeConnectDevice] = slot.KdeConnect?.DeviceId;
+        _draft[DeviceConfigKeys.KdeConnectHost] = slot.KdeConnect?.Host;
+        if (slot.Type is DeviceType.Bluetooth or DeviceType.AdbPhone or DeviceType.KdeConnect)
         {
             _draft[DeviceConfigKeys.Kind] = DeviceConfigKeys.KindValue(slot.Kind);
         }

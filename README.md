@@ -7,7 +7,7 @@
   </picture>
 </a>
 
-See the battery of your computer, your Android phone, your Bluetooth devices and many gaming mice,
+See the battery of your computer, your phone, your Bluetooth devices and many gaming mice,
 keyboards and headsets right on your [Macro Deck 3](https://macro-deck.app/) deck.
 
 - **Two widgets:** the **Battery panel** shows several devices at once, the **Battery tile** shows one
@@ -25,6 +25,8 @@ keyboards and headsets right on your [Macro Deck 3](https://macro-deck.app/) dec
    - **Android phone (adb)**: a phone connected through Macro Deck's ADB, see
      [Android phones](#android-phones).
    - **Bluetooth device**: headphones, earbuds, a mouse, a controller and so on.
+   - **KDE Connect device**: a phone, tablet or computer running the KDE Connect app, see
+     [KDE Connect](#kde-connect).
    - **Other devices**: one of the [models listed below](#other-devices), connected by dongle or cable.
 3. Put a **Battery panel** or **Battery tile** on your deck and choose its devices in the widget's
    settings.
@@ -38,6 +40,7 @@ Add one entry per device. You can edit an entry later.
 | This computer    | yes     | yes   | yes   | Level and charging state of a laptop's battery         |
 | Android phone    | yes     | yes   | yes   | Level and charging state, through Macro Deck's ADB     |
 | Bluetooth device | yes     | yes   | yes   | Level; charging is shown once the level starts to rise |
+| KDE Connect      | yes     | yes   | yes   | Level and charging state from the KDE Connect app      |
 
 ### Other devices
 
@@ -78,6 +81,17 @@ Deck, turn on **Settings > ADB** and **Allow plugins to use ADB**, then connect 
 wireless debugging. If the phone is marked as needing authorization, accept the USB debugging prompt on
 the phone.
 
+## KDE Connect
+
+Any phone, tablet or computer with the [KDE Connect](https://kdeconnect.kde.org/) app open on the same
+network as Macro Deck can be added, with nothing to install on the computer. Pick the device from the
+list, then accept the pairing request in the KDE Connect app and check that it shows the same code as
+Macro Deck before you select **Continue**. A device that is not listed can be entered by its IP address
+under the advanced options.
+
+For an iPhone or iPad, add it as a **Bluetooth device** instead: iOS pauses the KDE Connect app as soon
+as it leaves the screen, so the level would only stay current while the app is open.
+
 ## Problems?
 
 - **An Android phone added as a Bluetooth device shows no level.** Android phones don't send their
@@ -90,6 +104,8 @@ the phone.
   commands.
 - **macOS: a device from Other devices stays unavailable.** Allow Macro Deck under
   **System Settings > Privacy & Security > Input Monitoring**.
+- **A KDE Connect device stops updating.** Exempt the KDE Connect app from the device's battery saver.
+  If you unpaired Macro Deck in the app, edit the entry in Macro Deck and pair it again.
 - **A Bluetooth device shows "charging" late.** Bluetooth only reports a level, so charging is shown
   once the level rises, which can take a few minutes.
 - **A device is greyed out.** The plugin cannot read it right now. Some devices report nothing while

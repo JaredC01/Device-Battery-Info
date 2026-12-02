@@ -4,8 +4,9 @@ This file must be kept up to date. When a rule here stops matching reality, or a
 work in this repository, update this file as part of that change rather than leaving it to drift.
 
 This folder is **Device Battery Info** (`manifest.json` `name`), a Macro Deck 3 out-of-process plugin,
-scaffolded from `macrodeck-plugin new`. It reads battery state from three generic backends (the host
-computer (Windows, macOS or Linux), an Android phone over adb, Bluetooth devices on all three) plus a
+scaffolded from `macrodeck-plugin new`. It reads battery state from four generic backends (the host
+computer (Windows, macOS or Linux), an Android phone over adb, any device running the KDE Connect app,
+Bluetooth devices on all three) plus a
 growing catalog of specific products under "Other devices" (each model lives in a device family, see
 `Sources/DeviceFamily.cs`), and exposes each as a set of Macro Deck variables plus charging/low events,
 alongside a custom deck widget (a multi-device panel and a single-device tile).
@@ -36,9 +37,11 @@ src/DeviceBatteryInfo/
                            ExternalBatteryDevices (other providers' devices for the widgets)
   ConfigFlow/              DeviceConfigFlow (host-rendered steps per device: basics picks a name and
                            a category, "Other devices" adds a brand/model step; a backend that still
-                           needs an address or a device name (adb, Bluetooth) then gets a details
-                           step, a catalog model completes straight from the model step; async, enumerates
-                           Bluetooth and Android phones + pre-fills on edit), DeviceModelCatalog (brand -> model, collected
+                           needs an address or a device name (adb, Bluetooth, KDE Connect) then gets a
+                           details step, a catalog model completes straight from the model step; KDE
+                           Connect adds a pair step showing the verification code; async, enumerates
+                           Bluetooth, Android phones and KDE Connect devices + pre-fills on edit),
+                           DeviceModelCatalog (brand -> model, collected
                            from the registered device families, for the "Other devices" step),
                            DeviceEntryReader (entries -> BatterySlot[]),
                            DeviceConfigKeys, SystemDeviceDiscovery
@@ -62,7 +65,7 @@ src/DeviceBatteryInfo/
                            BatteryTrendTracker (per-device charge history -> BatteryTrend),
                            BatteryTrendFormatter (BatteryTrend -> display text / a normalized rate),
                            ChargingInference (a rising level -> Charging, for sources that cannot tell)
-  Sources/                 one folder per backend (SystemBattery, Adb, Bluetooth, and the HID brands
+  Sources/                 one folder per backend (SystemBattery, Adb, Bluetooth, KdeConnect, and the HID brands
                            Razer, Logitech, Corsair, Rapoo, Aula, Sony, SteelSeries, Mchose, Asus), each a
                            pure parser + an IO wrapper behind an interface + IBatterySource(+Provider);
                            SystemBattery has ISystemPowerReader (Windows: kernel32, macOS: pmset,
@@ -93,6 +96,10 @@ tests/DeviceBatteryInfo.Tests/
   CatalogNotificationTests.cs     the integration never takes a catalog notifier, re-initializes cleanly,
                                   and reloads the variable catalog only when the devices change
   DeviceConfigFlowTests.cs        the config flow end to end, the way the host drives it
+  KdeConnectConfigFlowTests.cs    the KDE Connect details and pair steps against FakeKdeConnect's pairer
+  KdeConnectProtocolTests.cs      packets, the verification code, mDNS parsing and assembly
+  KdeConnectLinkTests.cs          handshake, pinning, pairing and the connection against a loopback TLS
+                                  fake phone
   DeviceEntryReaderTests.cs       config entries -> device slots, including the legacy keys
   DeviceFamilyTests.cs            model ids, the catalog, DeviceFamilyProvider
   HidFamilyTests.cs               probing, path caching, identical units, refused (unopenable) devices
@@ -423,6 +430,38 @@ Design knowledge that is not obvious from the code alone:
   An adb device is not always a phone (a tablet, a Quest), so adb and Bluetooth entries share one icon
   choice stored under `kind` (default phone for adb, headset for Bluetooth); Bluetooth entries saved
   before that keep theirs under `bluetoothKind`, which the reader still falls back to.
+- **KDE Connect is spoken by the plugin itself, not read from a KDE Connect desktop app.** The Windows build
+  of KDE Connect ships no battery plugin (no `kdeconnect_battery.dll`), so its D-Bus never has a level;
+  reading it from the desktop app would only work on Linux. `Sources/KdeConnect/` is a minimal protocol-8
+  peer that only advertises `kdeconnect.battery`, verified against KDE Connect Android:
+  - The plugin always dials the device (`KdeConnectLink`, TCP 1716 by default). In KDE Connect the dialing
+    side is the TLS *server*, and it must send the *full* identity (name, type, capabilities) in plaintext
+    before TLS: the Android app hangs up on the stripped form `protocol.md` shows. Dialing out means no
+    inbound connection, so no firewall rule on Windows.
+  - Discovery is mDNS `_kdeconnect._udp` (TXT `id`/`name`/`type`, SRV port; the desktop app announces port
+    0 and listens on 1716). Windows browses through `DnsServiceBrowse` (dnsapi, `WindowsKdeConnectBrowser`);
+    a raw multicast query there gets no answer from the phone because the firewall drops it. Linux and
+    macOS use `MulticastKdeConnectBrowser` (raw query, `MdnsMessage` parser), which is not yet tested on
+    real hardware. The picker leaves out a KDE Connect app on this machine (`WithoutThisMachine`): "This
+    computer" already reads that battery, and the Windows app never sends one.
+  - Each config entry gets its own identity: a self-signed P-256 certificate whose CN is a fresh 32-hex
+    device id, stored as PKCS#12 in the secret `kdeConnectIdentity`, plus the device's certificate pinned
+    in `kdeConnectPeerCertificate`. `KdeConnectPairing.ToString` leaves the identity out. Keep the original
+    PKCS#12 (`KdeConnectIdentity.Export`): a certificate loaded without `Exportable` cannot be exported
+    again, and SChannel cannot serve TLS from an ephemeral key.
+  - Pairing (`KdeConnectPairer`, the config flow's `pair` step) sends one `kdeconnect.pair` with a
+    timestamp in seconds. Every request opens a new prompt on the device, so it is only sent again once
+    the old one expired (30 s). The code the device shows is SHA-256 over the larger public key (DER
+    SubjectPublicKeyInfo), then the smaller one, then the timestamp as decimal text, first 8 hex digits
+    upper case; this was checked against three codes from a real phone.
+  - After pairing and on every connect the device sends `kdeconnect.battery` on its own and then pushes
+    each change, so `KdeConnectConnection` keeps one link per device and a read returns the last pushed
+    value (it throws while disconnected, so the poll loop marks the device stale). A push calls
+    `RefreshRequests.Request`, which wakes the poll loop. A `pair: false` at runtime means the device
+    dropped the pairing; the user has to edit the entry to pair again.
+  - `KdeConnectLinkTests` run the whole handshake, pinning, pairing and the connection against a fake
+    phone over loopback TLS; `HardwareTests.Lists_kde_connect_devices_on_the_network` browses the real
+    network.
 - **A device is a model in a device family, and a family is one file.** `IDeviceFamily` (in
   `Sources/DeviceFamily.cs`) is a protocol plus its `DeviceModel`s. A new model in an existing family is
   one line in that family's `Devices`/`Models`; a new protocol is one class: a `HidProtocol` for a USB

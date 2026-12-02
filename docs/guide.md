@@ -26,7 +26,7 @@ Widgets update live between polls. A device that cannot be read right now is sho
 ### Icons
 
 Each device is drawn with an icon for its kind and a coloured ring, with a bolt in the ring's gap while
-it charges. For adb and Bluetooth devices you pick the icon when adding the device (phone, tablet, VR
+it charges. For adb, KDE Connect and Bluetooth devices you pick the icon when adding the device (phone, tablet, VR
 headset, speaker and more). On a widget's **Icons** tab you can replace the icon of any device it shows
 with one from your Macro Deck icon packs, including packs of your own images. It is drawn in its own
 colours unless you set an **icon colour** on the same tab, which recolours every device icon of the
@@ -80,10 +80,11 @@ widget with no devices picked still shows only this plugin's devices.
 
 Devices are managed in the plugin's settings in Macro Deck. Add one entry per device:
 
-1. Pick a category: **This computer**, **Android phone** (over adb), **Bluetooth device** or
-   **Other devices**.
+1. Pick a category: **This computer**, **Android phone** (over adb), **Bluetooth device**,
+   **KDE Connect device** or **Other devices**.
 2. Fill in the one thing that category needs, from a list where it can be discovered: a device name for
-   Bluetooth, a phone for adb (each list shows the device's current battery level). For
+   Bluetooth, a phone for adb (each list shows the device's current battery level), a device on the
+   network for KDE Connect, which then pairs (see [KDE Connect devices](#kde-connect-devices)). For
    **Other devices**, pick a brand and a model from the catalog; nothing more is needed, the plugin
    already knows how to reach it.
 3. Name the device.
@@ -104,6 +105,7 @@ and is documented in [Adding a device](adding-a-device.md).
 | This computer / laptop | macOS    | `pmset -g batt`                          | yes     | yes      |
 | This computer / laptop | Linux    | `/sys/class/power_supply`                | yes     | yes      |
 | Android phone          | all      | Macro Deck's own adb connection          | yes     | yes      |
+| KDE Connect device     | all      | the KDE Connect app, over Wi-Fi          | yes     | yes      |
 | Bluetooth audio device | Windows  | PnP battery property via cfgmgr32        | yes     | inferred |
 | Bluetooth device       | macOS    | `system_profiler` plus `pmset -g accps`  | yes     | inferred |
 | Bluetooth device       | Linux    | BlueZ's `Battery1` over D-Bus (`busctl`) | yes     | inferred |
@@ -129,6 +131,32 @@ by `host:port`, which the plugin connects to on its own (Android 11+ needs the p
 
 Android phones do not report their battery over Bluetooth, so add them as **Android phone (adb)**, not
 as a Bluetooth device.
+
+### KDE Connect devices
+
+A KDE Connect device is any phone, tablet or computer running the [KDE Connect](https://kdeconnect.kde.org/)
+app (an Android phone, say, or a Linux laptop) on the same network as Macro Deck. The plugin talks to the
+app itself and pairs with it as a device called "Macro Deck", so nothing needs to be installed on the
+computer, and a KDE Connect desktop app that is already running there does not get in the way. The device pushes every change of its level
+and charging state, so a reading is never older than the last change. The connection is outbound only
+and the device is found by mDNS, which on Windows goes through the system's own DNS client, so no
+firewall rule is needed there. If the device's battery saver stops the KDE Connect app in the
+background, exempt the app.
+
+The device is picked from the devices that have the KDE Connect app open on the same network. After you
+pick it, the plugin sends a pairing request: accept it in the KDE Connect app on the device and check
+that it shows the same code as the setup step, then select **Continue**. A device that is not listed can
+be entered by its IP address under the advanced options; it is then always reached at that address
+instead of being looked up. If the device is unpaired from Macro Deck later, edit the entry and pair it
+again.
+
+The Windows KDE Connect desktop app does not send its battery, so a Windows computer listed there never
+gets a reading. A KDE Connect app on Macro Deck's own computer is not listed, since **This computer**
+already covers it.
+
+An iPhone or iPad is better added as a Bluetooth device. iOS pauses the KDE Connect app as soon as it
+leaves the screen, so over KDE Connect the level only stays current while the app is open, and iOS gives
+it only in steps of 5%.
 
 ### Bluetooth devices
 

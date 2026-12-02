@@ -3,6 +3,7 @@ using DeviceBatteryInfo.Core;
 using DeviceBatteryInfo.Sources;
 using DeviceBatteryInfo.Sources.Bluetooth;
 using DeviceBatteryInfo.Sources.Hid;
+using DeviceBatteryInfo.Sources.KdeConnect;
 using DeviceBatteryInfo.Sources.Asus;
 using DeviceBatteryInfo.Sources.Aula;
 using DeviceBatteryInfo.Sources.Corsair;
@@ -73,7 +74,8 @@ public sealed class HardwareTests
         var discovery = new SystemDeviceDiscovery(
             new HidSharpTransport(Serilog.Core.Logger.None),
             PlatformBluetoothReader(),
-            new MacroDeck.Plugin.Testing.Fakes.FakeAndroidDeviceManager()
+            new MacroDeck.Plugin.Testing.Fakes.FakeAndroidDeviceManager(),
+            new FakeKdeConnectBrowser()
         );
 
         var devices = await discovery.ListBluetoothDevicesAsync(CancellationToken.None);
@@ -83,6 +85,26 @@ public sealed class HardwareTests
             HardwareReport.Line(
                 $"Bluetooth {device.Name}",
                 device.Percent is { } percent ? $"{percent}%" : "no battery value"
+            );
+        }
+    }
+
+    [Test]
+    public async Task Lists_kde_connect_devices_on_the_network()
+    {
+        IKdeConnectBrowser browser = OperatingSystem.IsWindows()
+            ? new WindowsKdeConnectBrowser()
+            : new MulticastKdeConnectBrowser(Serilog.Core.Logger.None);
+
+        var found = await browser.BrowseAsync(TimeSpan.FromSeconds(3), CancellationToken.None);
+        var listed = KdeConnectAnnouncements.WithoutThisMachine(found, KdeConnectAnnouncements.OwnHosts());
+
+        foreach (var device in found)
+        {
+            HardwareReport.Line(
+                $"KDE Connect {device.Name} ({device.Type})",
+                $"{device.DeviceId} at {string.Join(", ", device.Endpoints)}"
+                    + (listed.Contains(device) ? "" : " (this machine, not listed)")
             );
         }
     }
