@@ -43,7 +43,7 @@ src/DeviceBatteryInfo/
                            and other providers' devices from that catalog for the widgets
   ConfigFlow/              the device config flow (add/edit steps, discovery, the "Other devices" catalog)
   Core/                    IBatterySource, BatteryReading, BatteryRegistry, BatteryPollingService,
-                           BatteryPluginOptions, DeviceCatalog, DeviceAccessProblems
+                           BatteryPluginOptions, DeviceCatalog, DeviceAccessProblems, RefreshRequests
   Sources/                 one folder per backend (SystemBattery, Adb, Bluetooth, KdeConnect, and the HID brands Razer,
                            Logitech, Corsair, Rapoo, Aula, Sony, SteelSeries, Mchose, Asus): a pure parser, an IO
                            wrapper behind an interface, and an IBatterySource(+Provider).

@@ -33,15 +33,24 @@ internal static class KdeConnectAnnouncements
 {
     public const string ServiceName = "_kdeconnect._udp.local";
 
+    // Far more than a home network announces.
+    public const int MaxRecords = 4096;
+
     public static IReadOnlyList<KdeConnectAnnouncement> Assemble(IEnumerable<MdnsRecord> records)
     {
-        var all = records.ToArray();
+        var all = records.Take(MaxRecords).ToArray();
+        var texts = all.OfType<MdnsText>().ToLookup(t => Key(t.Name), StringComparer.OrdinalIgnoreCase);
+        var services = all.OfType<MdnsService>()
+            .GroupBy(s => Key(s.Name), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var addresses = all.OfType<MdnsAddress>()
+            .Where(a => Dialable(a.Address))
+            .ToLookup(a => Key(a.Name), StringComparer.OrdinalIgnoreCase);
         var found = new Dictionary<string, KdeConnectAnnouncement>(StringComparer.Ordinal);
 
-        foreach (var instance in all.OfType<MdnsPointer>().Where(p => Same(p.Name, ServiceName)).Select(p => p.Target).Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var instance in all.OfType<MdnsPointer>().Where(p => Same(p.Name, ServiceName)).Select(p => Key(p.Target)).Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            var text = all.OfType<MdnsText>()
-                .Where(t => Same(t.Name, instance))
+            var text = texts[instance]
                 .SelectMany(t => t.Entries)
                 .Select(e => e.Split('=', 2))
                 .Where(kv => kv.Length == 2)
@@ -53,16 +62,15 @@ internal static class KdeConnectAnnouncements
                 continue;
             }
 
-            var service = all.OfType<MdnsService>().FirstOrDefault(s => Same(s.Name, instance));
-            if (service is null)
+            if (!services.TryGetValue(instance, out var service))
             {
                 continue;
             }
 
             // The desktop app announces port 0 and listens on its default port.
             var port = service.Port > 0 ? service.Port : KdeConnectProtocol.DefaultPort;
-            var endpoints = all.OfType<MdnsAddress>()
-                .Where(a => Same(a.Name, service.Host) && a.Address.AddressFamily == AddressFamily.InterNetwork)
+            var endpoints = addresses[Key(service.Host)]
+                .OrderBy(a => a.Address.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
                 .Select(a => a.Address.ToString())
                 .Distinct(StringComparer.Ordinal)
                 .DefaultIfEmpty(service.Host.TrimEnd('.'))
@@ -111,5 +119,12 @@ internal static class KdeConnectAnnouncements
     }
 
     private static bool Same(string a, string b) =>
-        string.Equals(a.TrimEnd('.'), b.TrimEnd('.'), StringComparison.OrdinalIgnoreCase);
+        string.Equals(Key(a), Key(b), StringComparison.OrdinalIgnoreCase);
+
+    private static string Key(string name) => name.TrimEnd('.');
+
+    // A link-local IPv6 address needs a scope id the announcement does not carry.
+    private static bool Dialable(IPAddress address) =>
+        address.AddressFamily == AddressFamily.InterNetwork
+        || (address.AddressFamily == AddressFamily.InterNetworkV6 && !address.IsIPv6LinkLocal);
 }

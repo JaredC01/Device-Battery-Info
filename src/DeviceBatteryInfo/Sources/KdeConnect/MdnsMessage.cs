@@ -11,6 +11,7 @@ internal static class MdnsMessage
     private const ushort TypePtr = 12;
     private const ushort TypeTxt = 16;
     private const ushort TypeSrv = 33;
+    private const ushort TypeAaaa = 28;
 
     public static byte[] Query(string name)
     {
@@ -38,17 +39,18 @@ internal static class MdnsMessage
             return records;
         }
 
+        var resolved = records
+            .OfType<MdnsAddress>()
+            .Select(a => a.Name.TrimEnd('.'))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var unresolved = records
             .OfType<MdnsService>()
             .Select(s => s.Host)
-            .Where(host => !records.OfType<MdnsAddress>().Any(a => SameName(a.Name, host)))
+            .Where(host => !resolved.Contains(host.TrimEnd('.')))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
         return [.. records, .. unresolved.Select(host => new MdnsAddress(host, sender))];
     }
-
-    private static bool SameName(string a, string b) =>
-        string.Equals(a.TrimEnd('.'), b.TrimEnd('.'), StringComparison.OrdinalIgnoreCase);
 
     private static List<MdnsRecord> ParseRecords(ReadOnlySpan<byte> packet)
     {
@@ -97,6 +99,7 @@ internal static class MdnsMessage
                     TypeSrv when length >= 7 => SrvRecord(name, packet, start),
                     TypeTxt => new MdnsText(name, TxtEntries(data)),
                     TypeA when length == 4 => new MdnsAddress(name, new IPAddress(data)),
+                    TypeAaaa when length == 16 => new MdnsAddress(name, new IPAddress(data)),
                     _ => null,
                 };
                 if (record is not null)

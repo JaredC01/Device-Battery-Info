@@ -392,7 +392,7 @@
         <value>Pair with {name}</value>
     </data>
     <data name="ConfigFlow.Device.KdeConnectPair.Description" xml:space="preserve">
-        <value>Accept the pairing request from "Macro Deck" in the KDE Connect app on {name}. Check that it shows the code below, then select Continue.</value>
+        <value>Accept the pairing request from "{computer}" in the KDE Connect app on {name}. Check that it shows the code below, then select Continue.</value>
     </data>
     <data name="ConfigFlow.Device.KdeConnectPair.Code" xml:space="preserve">
         <value>Code</value>

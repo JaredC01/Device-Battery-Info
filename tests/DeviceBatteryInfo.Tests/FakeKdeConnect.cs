@@ -58,8 +58,16 @@ internal sealed class FakePairingSession(KdeConnectPeer peer) : IKdeConnectPairi
 
     public bool Disposed { get; private set; }
 
+    public bool AcceptedWhileAskingAgain { get; set; }
+
     public Task RequestAgainAsync(CancellationToken cancellationToken)
     {
+        if (AcceptedWhileAskingAgain)
+        {
+            State = KdeConnectPairingState.Accepted;
+            throw new ObjectDisposedException("link");
+        }
+
         Requests++;
         RequestExpired = false;
         VerificationKey = $"AAAA000{Requests}";

@@ -119,6 +119,12 @@ public sealed class KdeConnectLinkTests
                 }
             );
 
+        public async Task SendRawAsync(string text)
+        {
+            await ssl.WriteAsync(Encoding.UTF8.GetBytes(text));
+            await ssl.FlushAsync();
+        }
+
         public Task SendPairAsync(bool pair) =>
             SendAsync(new JsonObject { ["id"] = 0, ["type"] = "kdeconnect.pair", ["body"] = new JsonObject { ["pair"] = pair } });
 
@@ -292,7 +298,7 @@ public sealed class KdeConnectLinkTests
         var side = await accepting;
 
         var request = await side.ReadAsync();
-        Assert.Throws<KdeConnectException>(() => connection.Read());
+        Assert.That(connection.Read(), Is.EqualTo(BatteryReading.Unavailable));
         await side.SendBatteryAsync(41, charging: false);
         await Eventually(() => Volatile.Read(ref changes) > 0);
 
@@ -431,8 +437,149 @@ public sealed class KdeConnectLinkTests
         }
     }
 
+    private static KdeConnectPairing PairingWith(FakePhone phone, KdeConnectIdentity macroDeck) =>
+        new(
+            phone.Identity.DeviceId,
+            null,
+            macroDeck.Export(),
+            Convert.ToBase64String(phone.Identity.Certificate.RawData)
+        );
+
     [Test]
-    public async Task The_resolver_browses_once_while_its_answer_is_fresh()
+    public async Task A_line_longer_than_the_limit_drops_the_link()
+    {
+        using var phone = new FakePhone();
+        using var macroDeck = KdeConnectIdentity.Create();
+
+        var accepting = phone.AcceptAsync();
+        await using var link = await KdeConnectLink.ConnectAsync(phone.Endpoint, macroDeck, phone.Identity.DeviceId, null, CancellationToken.None);
+        await using var side = await accepting;
+        var flooding = side.SendRawAsync(new string('a', KdeConnectProtocol.MaxLineLength + 1));
+
+        Assert.ThrowsAsync<KdeConnectException>(() => link.ReadAsync(CancellationToken.None));
+        await link.DisposeAsync();
+        await flooding.ContinueWith(_ => { }, TaskScheduler.Default);
+    }
+
+    [Test]
+    public async Task A_device_that_drops_the_pairing_is_not_dialed_again()
+    {
+        using var phone = new FakePhone();
+        using var macroDeck = KdeConnectIdentity.Create();
+        var searches = 0;
+
+        var accepting = phone.AcceptAsync();
+        await using var connection = new KdeConnectConnection(
+            PairingWith(phone, macroDeck),
+            (_, _) =>
+            {
+                Interlocked.Increment(ref searches);
+                return Task.FromResult<IReadOnlyList<KdeConnectEndpoint>>([phone.Endpoint]);
+            },
+            () => { },
+            Serilog.Core.Logger.None
+        );
+        connection.Start();
+        await using var side = await accepting;
+        await side.ReadAsync();
+        await side.SendBatteryAsync(41, charging: false);
+        await side.SendPairAsync(false);
+
+        await Eventually(() => connection.Stopped);
+        var failure = Assert.Throws<KdeConnectException>(() => connection.Read());
+        Assert.That(failure!.Message, Does.Contain("no longer paired"));
+        Assert.That(Volatile.Read(ref searches), Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task A_damaged_stored_pairing_stops_without_dialing()
+    {
+        var searches = 0;
+        await using var connection = new KdeConnectConnection(
+            new KdeConnectPairing("dfe3af817c234567965de56990482ba9", null, "not a pkcs12", "not base64 either"),
+            (_, _) =>
+            {
+                Interlocked.Increment(ref searches);
+                return Task.FromResult<IReadOnlyList<KdeConnectEndpoint>>([]);
+            },
+            () => { },
+            Serilog.Core.Logger.None
+        );
+        connection.Start();
+
+        await Eventually(() => connection.Stopped);
+        var failure = Assert.Throws<KdeConnectException>(() => connection.Read());
+        Assert.That(failure!.Message, Does.Contain("damaged"));
+        Assert.That(Volatile.Read(ref searches), Is.Zero);
+    }
+
+    [Test]
+    public async Task Pairing_moves_on_to_the_next_address_when_the_first_does_not_answer()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var closed = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        using var phone = new FakePhone();
+
+        var accepting = phone.AcceptAsync();
+        await using var session = await new KdeConnectPairer(TimeProvider.System).BeginAsync(
+            [$"127.0.0.1:{closed}", phone.Endpoint.ToString()],
+            phone.Identity.DeviceId,
+            CancellationToken.None
+        );
+        await using var side = await accepting;
+
+        Assert.That((await side.ReadAsync()).GetProperty("type").GetString(), Is.EqualTo("kdeconnect.pair"));
+        Assert.That(session.Peer.DeviceId, Is.EqualTo(phone.Identity.DeviceId));
+    }
+
+    [Test]
+    public async Task The_provider_replaces_a_connection_when_the_pairing_changes_and_stops_a_removed_one()
+    {
+        using var first = KdeConnectIdentity.Create();
+        using var second = KdeConnectIdentity.Create();
+        using var phone = KdeConnectIdentity.Create();
+        var catalog = new DeviceCatalog();
+        using var resolver = new KdeConnectResolver(new FakeKdeConnectBrowser(), TimeProvider.System);
+        using var addresses = new KdeConnectAddressBook(Serilog.Core.Logger.None);
+        await using var provider = new KdeConnectBatterySourceProvider(
+            catalog,
+            resolver,
+            new RefreshRequests(),
+            addresses,
+            TimeProvider.System,
+            Serilog.Core.Logger.None
+        );
+        BatterySlot Slot(KdeConnectIdentity identity) =>
+            new(
+                "phone",
+                "Phone",
+                BatterySourceKind.Phone,
+                DeviceType.KdeConnect,
+                KdeConnect: new KdeConnectPairing(phone.DeviceId, null, identity.Export(), Convert.ToBase64String(phone.Certificate.RawData))
+            );
+
+        catalog.Set([Slot(first)]);
+        var before = (KdeConnectBatterySource)(await provider.DiscoverAsync(CancellationToken.None)).Single();
+        var same = (KdeConnectBatterySource)(await provider.DiscoverAsync(CancellationToken.None)).Single();
+        catalog.Set([Slot(second)]);
+        var repaired = (KdeConnectBatterySource)(await provider.DiscoverAsync(CancellationToken.None)).Single();
+        catalog.Set([]);
+        var none = await provider.DiscoverAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(same.Connection, Is.SameAs(before.Connection));
+            Assert.That(repaired.Connection, Is.Not.SameAs(before.Connection));
+            Assert.That(none, Is.Empty);
+        }
+
+        await Eventually(() => before.Connection.Stopped && repaired.Connection.Stopped);
+    }
+
+    [Test]
+    public async Task The_resolver_browses_once_while_its_answer_is_fresh_and_again_for_an_unknown_device()
     {
         var browser = new FakeKdeConnectBrowser(
             new KdeConnectAnnouncement("abc", "Phone", "phone", [new KdeConnectEndpoint("10.0.0.5", 1716)])

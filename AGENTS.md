@@ -48,8 +48,8 @@ src/DeviceBatteryInfo/
   Core/DeviceAccessProblems.cs   device ids whose hardware is connected but refused to open (HidFamily
                            records, the issue reads)
   Core/DeviceCatalog.cs    the live device set, replaced from the config entries
-  Core/IDeviceDiscovery.cs public: lists present Bluetooth devices and attached Android phones for the
-                           config-flow pickers (HID
+  Core/IDeviceDiscovery.cs public: lists present Bluetooth devices, attached Android phones and KDE
+                           Connect devices on the network for the config-flow pickers (HID
                            enumeration is kept for a future "scan for supported devices" step)
   Ui/                      widget rendering: BatteryWidgetView (deck tree), DeviceGlyphs (one vector
                            icon per BatterySourceKind, plus the charging bolt), BatteryWidgetConfigView
@@ -64,7 +64,8 @@ src/DeviceBatteryInfo/
                            BatteryPluginOptions, BatterySlots (config -> device set, one place),
                            BatteryTrendTracker (per-device charge history -> BatteryTrend),
                            BatteryTrendFormatter (BatteryTrend -> display text / a normalized rate),
-                           ChargingInference (a rising level -> Charging, for sources that cannot tell)
+                           ChargingInference (a rising level -> Charging, for sources that cannot tell),
+                           RefreshRequests (a pushing source wakes the poll loop)
   Sources/                 one folder per backend (SystemBattery, Adb, Bluetooth, KdeConnect, and the HID brands
                            Razer, Logitech, Corsair, Rapoo, Aula, Sony, SteelSeries, Mchose, Asus), each a
                            pure parser + an IO wrapper behind an interface + IBatterySource(+Provider);
@@ -446,7 +447,10 @@ Design knowledge that is not obvious from the code alone:
     the Windows app never sends one. On Linux the desktop app answers with an SRV host that carries a
     conflict suffix (`cachyos-x8664-10.local`) and no A record, so neither the host name nor an address
     matches; `MdnsMessage.Parse` therefore takes the sender address of a response as the address of any
-    SRV host it names without one.
+    SRV host it names without one. Every answer on 5353 during the window is read, so one browse keeps at
+    most `KdeConnectAnnouncements.MaxRecords` records and `Assemble` indexes them by name: a host on the
+    LAN flooding crafted answers must not pin a core or stall the reconnects behind the resolver's gate.
+    AAAA records are kept after the A records, minus link-local ones (they need a scope id).
   - A locked Android phone drops every mDNS query (multicast and unicast alike) but still accepts a TCP
     connection on 1716, checked on a real phone. So `KdeConnectAddressBook` keeps the last address each
     device answered at in the integration storage (`IIntegrationContext.Storage`, key
@@ -468,9 +472,17 @@ Design knowledge that is not obvious from the code alone:
     each change, so `KdeConnectConnection` keeps one link per device and a read returns the last pushed
     value. A link drop keeps that value for `KeepThroughDrop` (5 minutes) while it reconnects, because
     the device does not resend an unchanged level on a new link; only after that, or at once when the
-    pairing is dropped, does a read throw, so the poll loop marks the device stale. A push calls
-    `RefreshRequests.Request`, which wakes the poll loop. A `pair: false` at runtime means the device
-    dropped the pairing; the user has to edit the entry to pair again.
+    pairing is dropped, does a read throw, so the poll loop marks the device stale. A link that is up but
+    has no value yet reads `Unavailable` instead of throwing, so a start does not log a warning per
+    device. A push calls `RefreshRequests.Request`, which wakes the poll loop. A `pair: false` at runtime
+    means the device dropped the pairing: the connection stops for good (an unpaired phone answers every
+    reconnect with another `pair: false`), and the user has to edit the entry to pair again, which gives
+    the entry a new pairing and so a new connection. A damaged stored pairing stops it the same way.
+  - Everything before the certificate is pinned comes from whoever answers at that address, so a line is
+    read through `KdeConnectLink`'s own bounded reader and a line over `MaxLineLength` drops the link;
+    `StreamReader.ReadLineAsync` would buffer an endless line before any length check. A pairing attempt
+    uses a fresh identity per address, and the session disposes it once its link ends; the session
+    lives at most 3 minutes, because the SDK tells a flow nothing when the user closes the dialog.
   - `KdeConnectLinkTests` run the whole handshake, pinning, pairing and the connection against a fake
     phone over loopback TLS; `HardwareTests.Lists_kde_connect_devices_on_the_network` browses the real
     network.

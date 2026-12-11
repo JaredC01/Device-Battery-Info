@@ -12,8 +12,10 @@ internal sealed class KdeConnectBatterySource(BatterySlot slot, KdeConnectConnec
 
     public BatterySourceKind Kind { get; } = slot.Kind;
 
+    internal KdeConnectConnection Connection { get; } = connection;
+
     public ValueTask<BatteryReading> ReadAsync(CancellationToken cancellationToken) =>
-        ValueTask.FromResult(connection.Read());
+        ValueTask.FromResult(Connection.Read());
 }
 
 internal sealed class KdeConnectBatterySourceProvider(

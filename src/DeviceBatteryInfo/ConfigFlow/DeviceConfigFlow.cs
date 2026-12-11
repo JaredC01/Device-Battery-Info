@@ -44,6 +44,8 @@ internal sealed class DeviceConfigFlow(
     private IReadOnlyList<KdeConnectDeviceCandidate> _kdeConnectDevices = [];
     private IKdeConnectPairingSession? _pairing;
     private KdeConnectPairing? _paired;
+    private string? _pairedType;
+    private string? _guessedKind;
 
     public Task<ConfigFlowResult> StartAsync(
         IConfigFlowContext context,
@@ -559,18 +561,27 @@ internal sealed class DeviceConfigFlow(
             defaultValue: ResolvedKind(type)
         );
 
-    private string ResolvedKind(DeviceType type) =>
-        Draft(DeviceConfigKeys.Kind)
-        ?? DeviceConfigKeys.KindValue(
+    private string ResolvedKind(DeviceType type)
+    {
+        if (Draft(DeviceConfigKeys.Kind) is { } chosen && chosen != _guessedKind)
+        {
+            return chosen;
+        }
+
+        _guessedKind = DeviceConfigKeys.KindValue(
             type switch
             {
                 DeviceType.Bluetooth => BatterySourceKind.Headset,
-                DeviceType.KdeConnect => KdeConnectKind(
-                    _kdeConnectDevices.Count > 0 ? _kdeConnectDevices[0].Type : null
-                ),
+                DeviceType.KdeConnect => KdeConnectKind(_pairedType ?? SelectedKdeConnectDevice()?.Type),
                 _ => BatterySourceKind.Phone,
             }
         );
+        return _guessedKind;
+    }
+
+    private KdeConnectDeviceCandidate? SelectedKdeConnectDevice() =>
+        _kdeConnectDevices.FirstOrDefault(d => d.DeviceId == Draft(DeviceConfigKeys.KdeConnectDevice))
+        ?? (_kdeConnectDevices.Count > 0 ? _kdeConnectDevices[0] : null);
 
     private static BatterySourceKind KdeConnectKind(string? deviceType) =>
         deviceType switch
@@ -665,6 +676,7 @@ internal sealed class DeviceConfigFlow(
         {
             case KdeConnectPairingState.Accepted:
                 _paired = pairing.ToPairing(Draft(DeviceConfigKeys.KdeConnectHost)?.Trim());
+                _pairedType = pairing.Peer.Type;
                 await EndPairingAsync();
                 return Complete(name, DeviceType.KdeConnect);
 
@@ -675,6 +687,11 @@ internal sealed class DeviceConfigFlow(
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
+                    if (pairing.State != KdeConnectPairingState.Waiting)
+                    {
+                        return await ContinuePairingAsync(name, editing, cancellationToken);
+                    }
+
                     return await PairingFailedAsync(
                         name,
                         editing,
@@ -732,7 +749,10 @@ internal sealed class DeviceConfigFlow(
             StepId = StepPair,
             Fields = [],
             Title = Strings.ConfigFlow.Device.KdeConnectPair.Title(pairing.Peer.Name),
-            Description = Strings.ConfigFlow.Device.KdeConnectPair.Description(pairing.Peer.Name),
+            Description = Strings.ConfigFlow.Device.KdeConnectPair.Description(
+                computer: KdeConnectProtocol.DeviceName,
+                name: pairing.Peer.Name
+            ),
             Values =
             [
                 new ConfigFlowCopyValue

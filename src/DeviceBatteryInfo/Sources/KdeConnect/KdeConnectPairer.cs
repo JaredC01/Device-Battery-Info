@@ -42,26 +42,47 @@ internal sealed class KdeConnectPairer(TimeProvider time) : IKdeConnectPairer
         CancellationToken cancellationToken
     )
     {
-        var identity = KdeConnectIdentity.Create();
         KdeConnectException? last = null;
         foreach (var endpoint in addresses.Select(KdeConnectConnection.ParseHost).Distinct())
         {
+            var identity = KdeConnectIdentity.Create();
+            KdeConnectLink link;
             try
             {
-                var link = await KdeConnectLink
+                link = await KdeConnectLink
                     .ConnectAsync(endpoint, identity, expectedDeviceId, pinnedCertificate: null, cancellationToken)
                     .ConfigureAwait(false);
-                var session = new Session(link, identity, time);
+            }
+            catch (Exception exception)
+            {
+                identity.Dispose();
+                if (exception is not KdeConnectException connectFailed)
+                {
+                    throw;
+                }
+
+                last = connectFailed;
+                continue;
+            }
+
+            var session = new Session(link, identity, time);
+            try
+            {
                 await session.RequestAgainAsync(cancellationToken).ConfigureAwait(false);
                 return session;
             }
-            catch (KdeConnectException exception)
+            catch (Exception exception)
             {
-                last = exception;
+                await session.DisposeAsync().ConfigureAwait(false);
+                if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+
+                last = new KdeConnectException($"{endpoint} closed the connection: {exception.Message}", exception);
             }
         }
 
-        identity.Dispose();
         throw last ?? new KdeConnectException("No address to connect to.");
     }
 
@@ -69,10 +90,12 @@ internal sealed class KdeConnectPairer(TimeProvider time) : IKdeConnectPairer
     {
         // The KDE Connect apps drop an unanswered request after about this long.
         private static readonly TimeSpan RequestLifetime = TimeSpan.FromSeconds(30);
-        private static readonly TimeSpan SessionLifetime = TimeSpan.FromMinutes(10);
+        private static readonly TimeSpan SessionLifetime = TimeSpan.FromMinutes(3);
 
         private readonly KdeConnectLink _link;
         private readonly KdeConnectIdentity _identity;
+        private readonly byte[] _ownPublicKey;
+        private readonly byte[] _peerPublicKey;
         private readonly TimeProvider _time;
         private readonly CancellationTokenSource _stop;
         private readonly Task _reader;
@@ -83,6 +106,8 @@ internal sealed class KdeConnectPairer(TimeProvider time) : IKdeConnectPairer
         {
             _link = link;
             _identity = identity;
+            _ownPublicKey = identity.PublicKey;
+            _peerPublicKey = link.PeerCertificate.PublicKey.ExportSubjectPublicKeyInfo();
             _time = time;
             _stop = new CancellationTokenSource(SessionLifetime, time);
             _reader = Task.Run(() => ReadAsync(_stop.Token));
@@ -100,11 +125,7 @@ internal sealed class KdeConnectPairer(TimeProvider time) : IKdeConnectPairer
         {
             _requestedAt = _time.GetUtcNow();
             var timestamp = _requestedAt.ToUnixTimeSeconds();
-            VerificationKey = KdeConnectProtocol.VerificationKey(
-                _identity.PublicKey,
-                _link.PeerCertificate.PublicKey.ExportSubjectPublicKeyInfo(),
-                timestamp
-            );
+            VerificationKey = KdeConnectProtocol.VerificationKey(_ownPublicKey, _peerPublicKey, timestamp);
             await _link.SendAsync(KdeConnectProtocol.PairRequest(timestamp), cancellationToken).ConfigureAwait(false);
         }
 
@@ -138,6 +159,7 @@ internal sealed class KdeConnectPairer(TimeProvider time) : IKdeConnectPairer
             {
                 Interlocked.CompareExchange(ref _state, (int)KdeConnectPairingState.Lost, (int)KdeConnectPairingState.Waiting);
                 await _link.DisposeAsync().ConfigureAwait(false);
+                _identity.Dispose();
             }
         }
 
@@ -145,7 +167,6 @@ internal sealed class KdeConnectPairer(TimeProvider time) : IKdeConnectPairer
         {
             await _stop.CancelAsync().ConfigureAwait(false);
             await _reader.ConfigureAwait(false);
-            _identity.Dispose();
             _stop.Dispose();
         }
     }

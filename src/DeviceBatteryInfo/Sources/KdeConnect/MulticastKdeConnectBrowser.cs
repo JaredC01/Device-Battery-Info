@@ -42,7 +42,7 @@ internal sealed class MulticastKdeConnectBrowser(ILogger logger) : IKdeConnectBr
         deadline.CancelAfter(window);
         try
         {
-            while (true)
+            while (records.Count < KdeConnectAnnouncements.MaxRecords)
             {
                 var received = await socket
                     .ReceiveFromAsync(buffer, new IPEndPoint(IPAddress.Any, 0), deadline.Token)

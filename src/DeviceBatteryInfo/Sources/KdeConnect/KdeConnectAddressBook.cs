@@ -4,7 +4,6 @@ using Serilog;
 
 namespace DeviceBatteryInfo.Sources.KdeConnect;
 
-// A locked phone ignores mDNS but still accepts a connection at its last address.
 public sealed class KdeConnectAddressBook(ILogger logger) : IDisposable
 {
     internal const string StorageKey = "kde-connect-addresses";

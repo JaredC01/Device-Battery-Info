@@ -14,6 +14,7 @@ internal sealed class WindowsKdeConnectBrowser : IKdeConnectBrowser
     private const ushort TypePtr = 12;
     private const ushort TypeTxt = 16;
     private const ushort TypeSrv = 33;
+    private const ushort TypeAaaa = 28;
 
     private static readonly ConcurrentDictionary<nint, ConcurrentQueue<MdnsRecord>> Browses = new();
     private static readonly BrowseCallback OnBrowseDelegate = OnBrowse;
@@ -74,7 +75,7 @@ internal sealed class WindowsKdeConnectBrowser : IKdeConnectBrowser
                 return;
             }
 
-            for (var r = record; r != 0; r = Marshal.ReadIntPtr(r))
+            for (var r = record; r != 0 && records.Count < KdeConnectAnnouncements.MaxRecords; r = Marshal.ReadIntPtr(r))
             {
                 var name = Marshal.PtrToStringUni(Marshal.ReadIntPtr(r, 8)) ?? "";
                 var type = (ushort)Marshal.ReadInt16(r, 16);
@@ -96,6 +97,7 @@ internal sealed class WindowsKdeConnectBrowser : IKdeConnectBrowser
                         ]
                     ),
                     TypeA => new MdnsAddress(name, new IPAddress((uint)Marshal.ReadInt32(data))),
+                    TypeAaaa => new MdnsAddress(name, new IPAddress(ReadBytes(data, 16))),
                     _ => null,
                 };
                 if (parsed is not null)
@@ -111,6 +113,13 @@ internal sealed class WindowsKdeConnectBrowser : IKdeConnectBrowser
                 DnsRecordListFree(record, DnsFreeRecordList);
             }
         }
+    }
+
+    private static byte[] ReadBytes(nint source, int count)
+    {
+        var bytes = new byte[count];
+        Marshal.Copy(source, bytes, 0, count);
+        return bytes;
     }
 
     [StructLayout(LayoutKind.Sequential)]

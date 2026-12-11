@@ -11,14 +11,16 @@ internal sealed class KdeConnectLink : IAsyncDisposable
 
     private readonly TcpClient _tcp;
     private readonly SslStream _ssl;
-    private readonly StreamReader _reader;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
+    private readonly byte[] _chunk = new byte[4096];
+    private readonly MemoryStream _line = new();
+    private int _chunkStart;
+    private int _chunkEnd;
 
     private KdeConnectLink(TcpClient tcp, SslStream ssl, X509Certificate2 peerCertificate)
     {
         _tcp = tcp;
         _ssl = ssl;
-        _reader = new StreamReader(ssl, new UTF8Encoding(false), false, 4096, leaveOpen: true);
         PeerCertificate = peerCertificate;
     }
 
@@ -83,7 +85,6 @@ internal sealed class KdeConnectLink : IAsyncDisposable
                 || (expectedDeviceId is not null && peer.DeviceId != expectedDeviceId)
             )
             {
-                await link.DisposeAsync().ConfigureAwait(false);
                 throw new KdeConnectException(
                     $"{endpoint} answered as '{peer?.DeviceId ?? "nothing"}' with a certificate for '{commonName}'."
                 );
@@ -92,7 +93,7 @@ internal sealed class KdeConnectLink : IAsyncDisposable
             link.Peer = peer;
             return link;
         }
-        catch (Exception exception) when (exception is not KdeConnectException)
+        catch (Exception exception)
         {
             if (ssl is not null)
             {
@@ -100,7 +101,10 @@ internal sealed class KdeConnectLink : IAsyncDisposable
             }
 
             tcp.Dispose();
-            if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+            if (
+                exception is KdeConnectException
+                || (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+            )
             {
                 throw;
             }
@@ -112,17 +116,44 @@ internal sealed class KdeConnectLink : IAsyncDisposable
     // Null once the peer closed the link.
     public async Task<KdeConnectPacket?> ReadAsync(CancellationToken cancellationToken)
     {
-        while (true)
+        while (await ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
         {
-            var line = await _reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-            if (line is null)
-            {
-                return null;
-            }
-
-            if (line.Length is > 0 and <= KdeConnectProtocol.MaxLineLength && KdeConnectProtocol.Parse(line) is { } packet)
+            if (line.Length > 0 && KdeConnectProtocol.Parse(line) is { } packet)
             {
                 return packet;
+            }
+        }
+
+        return null;
+    }
+
+    private async Task<string?> ReadLineAsync(CancellationToken cancellationToken)
+    {
+        _line.SetLength(0);
+        while (true)
+        {
+            if (_chunkStart == _chunkEnd)
+            {
+                _chunkStart = 0;
+                _chunkEnd = await _ssl.ReadAsync(_chunk, cancellationToken).ConfigureAwait(false);
+                if (_chunkEnd == 0)
+                {
+                    return null;
+                }
+            }
+
+            var newline = Array.IndexOf(_chunk, (byte)'\n', _chunkStart, _chunkEnd - _chunkStart);
+            var end = newline < 0 ? _chunkEnd : newline;
+            if (_line.Length + (end - _chunkStart) > KdeConnectProtocol.MaxLineLength)
+            {
+                throw new KdeConnectException($"The device sent a line longer than {KdeConnectProtocol.MaxLineLength} bytes.");
+            }
+
+            _line.Write(_chunk, _chunkStart, end - _chunkStart);
+            _chunkStart = newline < 0 ? _chunkEnd : newline + 1;
+            if (newline >= 0)
+            {
+                return Encoding.UTF8.GetString(_line.GetBuffer(), 0, (int)_line.Length).TrimEnd('\r');
             }
         }
     }
@@ -143,7 +174,6 @@ internal sealed class KdeConnectLink : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        _reader.Dispose();
         await _ssl.DisposeAsync().ConfigureAwait(false);
         _tcp.Dispose();
         _writeGate.Dispose();
@@ -161,7 +191,7 @@ internal sealed class KdeConnectLink : IAsyncDisposable
 
 internal sealed record KdeConnectEndpoint(string Host, int Port)
 {
-    public override string ToString() => $"{Host}:{Port}";
+    public override string ToString() => Host.Contains(':') ? $"[{Host}]:{Port}" : $"{Host}:{Port}";
 }
 
 internal sealed class KdeConnectException(string message, Exception? inner = null)

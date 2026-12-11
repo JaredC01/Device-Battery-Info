@@ -115,19 +115,16 @@ public sealed class KdeConnectProtocolTests
     [Test]
     public void The_verification_key_hashes_the_larger_key_first_then_the_smaller_then_the_timestamp()
     {
-        using var a = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        using var b = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var ka = a.ExportSubjectPublicKeyInfo();
-        var kb = b.ExportSubjectPublicKeyInfo();
-        var (larger, smaller) = ka.AsSpan().SequenceCompareTo(kb) > 0 ? (ka, kb) : (kb, ka);
-        var expected = Convert.ToHexString(SHA256.HashData([.. larger, .. smaller, .. Encoding.ASCII.GetBytes("1796198614")]))[..8];
+        const string header = "3059301306072a8648ce3d020106082a8648ce3d03010703420004";
+        var larger = Convert.FromHexString(header + string.Concat(Enumerable.Repeat("11", 64)));
+        var smaller = Convert.FromHexString(header + string.Concat(Enumerable.Repeat("10", 32)) + string.Concat(Enumerable.Repeat("ff", 32)));
 
+        // Expected values computed outside .NET: sha256(first + second + b"1796198614"), first 8 hex digits.
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(KdeConnectProtocol.VerificationKey(ka, kb, 1796198614), Is.EqualTo(expected));
-            Assert.That(KdeConnectProtocol.VerificationKey(kb, ka, 1796198614), Is.EqualTo(expected));
-            Assert.That(KdeConnectProtocol.VerificationKey(ka, kb, 1796198615), Is.Not.EqualTo(expected));
-            Assert.That(expected, Does.Match("^[0-9A-F]{8}$"));
+            Assert.That(KdeConnectProtocol.VerificationKey(larger, smaller, 1796198614), Is.EqualTo("B7EC995F"));
+            Assert.That(KdeConnectProtocol.VerificationKey(smaller, larger, 1796198614), Is.EqualTo("B7EC995F"));
+            Assert.That(KdeConnectProtocol.VerificationKey(larger, smaller, 1796198615), Is.Not.EqualTo("B7EC995F"));
         }
     }
 
@@ -144,8 +141,21 @@ public sealed class KdeConnectProtocolTests
     [TestCase(" 192.168.2.91:1717 ", "192.168.2.91", 1717)]
     [TestCase("phone.local", "phone.local", 1716)]
     [TestCase("fe80::1", "fe80::1", 1716)]
+    [TestCase("[2001:db8::5]", "2001:db8::5", 1716)]
+    [TestCase("[2001:db8::5]:1717", "2001:db8::5", 1717)]
+    [TestCase("192.168.2.91:0", "192.168.2.91:0", 1716)]
     public void A_typed_address_defaults_to_the_kde_connect_port(string typed, string host, int port) =>
         Assert.That(KdeConnectConnection.ParseHost(typed), Is.EqualTo(new KdeConnectEndpoint(host, port)));
+
+    [TestCase("192.168.2.91", 1717, "192.168.2.91:1717")]
+    [TestCase("2001:db8::5", 1717, "[2001:db8::5]:1717")]
+    public void An_endpoint_prints_so_that_it_parses_back(string host, int port, string printed)
+    {
+        var endpoint = new KdeConnectEndpoint(host, port);
+
+        Assert.That(endpoint.ToString(), Is.EqualTo(printed));
+        Assert.That(KdeConnectConnection.ParseHost(endpoint.ToString()), Is.EqualTo(endpoint));
+    }
 }
 
 [TestFixture]
@@ -302,6 +312,38 @@ public sealed class MdnsTests
         byte[] packet = [0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0xC0, 12, 0, 12, 0, 1, 0, 0, 0, 1, 0, 2, 0xC0, 12];
 
         Assert.That(MdnsMessage.Parse(packet), Is.Empty);
+    }
+
+    [Test]
+    public void An_ipv6_address_is_kept_after_the_ipv4_one_and_a_link_local_one_is_dropped()
+    {
+        var packet = Response("dfe3af817c234567965de56990482ba9", "POCO", "phone", 1716, [192, 168, 2, 91]).ToList();
+        packet[7] += 2;
+        Record(packet, Name("Android_X1.local"), 28, IPAddress.Parse("fe80::1").GetAddressBytes());
+        Record(packet, Name("Android_X1.local"), 28, IPAddress.Parse("2001:db8::5").GetAddressBytes());
+
+        var found = KdeConnectAnnouncements.Assemble(MdnsMessage.Parse([.. packet]));
+
+        Assert.That(
+            found.Single().Endpoints,
+            Is.EqualTo(new[] { new KdeConnectEndpoint("192.168.2.91", 1716), new KdeConnectEndpoint("2001:db8::5", 1716) })
+        );
+    }
+
+    [Test]
+    public void A_flood_of_answers_is_cut_off_and_assembled_quickly()
+    {
+        var records = Enumerable
+            .Range(0, 200_000)
+            .Select(i => (MdnsRecord)new MdnsPointer(Service, $"device{i}.{Service}"))
+            .Prepend(new MdnsPointer(Service, $"first.{Service}"))
+            .Append(new MdnsService($"first.{Service}", "first.local", 1716));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        var found = KdeConnectAnnouncements.Assemble(records);
+
+        Assert.That(found, Is.Empty);
+        Assert.That(watch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(2)));
     }
 
     [Test]

@@ -170,6 +170,37 @@ public sealed class KdeConnectConfigFlowTests
         }
     }
 
+    [Test]
+    public async Task The_icon_follows_the_paired_device_unless_the_user_picked_one()
+    {
+        var pairer = new FakeKdeConnectPairer();
+        var flow = Flow(pairer);
+        var details = await DetailsAsync(flow);
+        var shown = (string?)details.NextStep!.Fields.Single(f => f.Name == "kind").DefaultValue;
+        await SubmitAsync(flow, "details", new() { ["kdeConnectDevice"] = PhoneId, ["kind"] = shown });
+        pairer.Session!.State = KdeConnectPairingState.Accepted;
+
+        var result = await SubmitAsync(flow, "pair");
+
+        Assert.That(shown, Is.EqualTo("tablet"));
+        Assert.That(result.Values!["kind"].Value, Is.EqualTo("phone"));
+    }
+
+    [Test]
+    public async Task A_device_that_accepts_while_the_request_is_sent_again_completes()
+    {
+        var pairer = new FakeKdeConnectPairer();
+        var flow = Flow(pairer);
+        await DetailsAsync(flow);
+        await SubmitAsync(flow, "details", new() { ["kdeConnectDevice"] = PhoneId });
+        pairer.Session!.RequestExpired = true;
+        pairer.Session.AcceptedWhileAskingAgain = true;
+
+        var result = await SubmitAsync(flow, "pair");
+
+        Assert.That(result.Kind, Is.EqualTo(ConfigFlowResultKind.Complete));
+    }
+
     [TestCase(KdeConnectPairingState.Rejected)]
     [TestCase(KdeConnectPairingState.Lost)]
     public async Task A_declined_or_lost_request_goes_back_to_the_device_list(KdeConnectPairingState state)

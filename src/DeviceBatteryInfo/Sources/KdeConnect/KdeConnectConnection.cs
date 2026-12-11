@@ -28,7 +28,14 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
     private Task? _loop;
     private BatteryReading? _reading;
     private DateTimeOffset? _droppedAt;
+    private bool _connected;
     private string _problem = "not connected yet";
+
+    private enum LinkEnd
+    {
+        Lost,
+        Unpaired,
+    }
 
     public KdeConnectConnection(
         KdeConnectPairing pairing,
@@ -51,6 +58,8 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
 
     public void Start() => _loop ??= Task.Run(() => RunAsync(_stop.Token));
 
+    internal bool Stopped => _loop is { IsCompleted: true };
+
     public BatteryReading Read()
     {
         lock (_gate)
@@ -60,14 +69,42 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
                 return reading;
             }
 
+            if (_connected)
+            {
+                return BatteryReading.Unavailable;
+            }
+
             throw new KdeConnectException($"KDE Connect device {_pairing.DeviceId}: {_problem}.");
         }
     }
 
     private async Task RunAsync(CancellationToken stop)
     {
-        using var identity = KdeConnectIdentity.Import(_pairing.Identity);
-        var pinned = Convert.FromBase64String(_pairing.PeerCertificate);
+        KdeConnectIdentity identity;
+        byte[] pinned;
+        try
+        {
+            pinned = Convert.FromBase64String(_pairing.PeerCertificate);
+            identity = KdeConnectIdentity.Import(_pairing.Identity);
+        }
+        catch (Exception exception) when (exception is FormatException or System.Security.Cryptography.CryptographicException)
+        {
+            _logger.Warning(
+                "The stored pairing of KDE Connect device {DeviceId} is damaged; edit the device to pair it again.",
+                _pairing.DeviceId
+            );
+            SetProblem("the stored pairing is damaged, edit the device to pair it again", forget: true);
+            return;
+        }
+
+        using (identity)
+        {
+            await KeepConnectedAsync(identity, pinned, stop).ConfigureAwait(false);
+        }
+    }
+
+    private async Task KeepConnectedAsync(KdeConnectIdentity identity, byte[] pinned, CancellationToken stop)
+    {
         var failures = 0;
 
         while (!stop.IsCancellationRequested)
@@ -79,13 +116,15 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
             }
 
             failures = 0;
+            LinkEnd end;
             await using (link.Link.ConfigureAwait(false))
             {
-                var unpaired = await PumpAsync(link.Link, stop).ConfigureAwait(false);
-                if (unpaired)
-                {
-                    failures = Backoff.Length - 1;
-                }
+                end = await PumpAsync(link.Link, stop).ConfigureAwait(false);
+            }
+
+            if (end == LinkEnd.Unpaired)
+            {
+                return;
             }
 
             await DelayAsync(Backoff[0], stop).ConfigureAwait(false);
@@ -160,6 +199,7 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
                 lock (_gate)
                 {
                     _droppedAt = null;
+                    _connected = true;
                 }
 
                 return (link, endpoint);
@@ -172,8 +212,7 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
         }
     }
 
-    // True when the device dropped the pairing.
-    private async Task<bool> PumpAsync(KdeConnectLink link, CancellationToken stop)
+    private async Task<LinkEnd> PumpAsync(KdeConnectLink link, CancellationToken stop)
     {
         try
         {
@@ -196,7 +235,7 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
                         _pairing.DeviceId
                     );
                     SetProblem("no longer paired, edit the device to pair it again", forget: true);
-                    return true;
+                    return LinkEnd.Unpaired;
                 }
             }
 
@@ -212,7 +251,7 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
             _logger.Information("KDE Connect device {DeviceId} disconnected: {Problem}.", _pairing.DeviceId, _problem);
         }
 
-        return false;
+        return LinkEnd.Lost;
     }
 
     private void SetProblem(string problem, bool forget = false)
@@ -222,6 +261,7 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
         {
             hadReading = _reading is not null;
             _problem = problem;
+            _connected = false;
             if (forget)
             {
                 _reading = null;
@@ -242,10 +282,25 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
     internal static KdeConnectEndpoint ParseHost(string host)
     {
         var trimmed = host.Trim();
+        if (trimmed.StartsWith('[') && trimmed.IndexOf(']') is var close and > 0)
+        {
+            var rest = trimmed[(close + 1)..];
+            return new KdeConnectEndpoint(
+                trimmed[1..close],
+                rest.StartsWith(':') && Port(rest[1..]) is { } bracketed ? bracketed : KdeConnectProtocol.DefaultPort
+            );
+        }
+
         var colon = trimmed.LastIndexOf(':');
-        return colon > 0 && trimmed.IndexOf(':') == colon && int.TryParse(trimmed[(colon + 1)..], out var port)
+        return colon > 0 && trimmed.IndexOf(':') == colon && Port(trimmed[(colon + 1)..]) is { } port
             ? new KdeConnectEndpoint(trimmed[..colon], port)
             : new KdeConnectEndpoint(trimmed, KdeConnectProtocol.DefaultPort);
+
+        static int? Port(string text) =>
+            int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var port)
+            && port is > 0 and <= 65535
+                ? port
+                : null;
     }
 
     private static async Task DelayAsync(TimeSpan delay, CancellationToken stop)
@@ -266,7 +321,13 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
             {
                 await _loop.ConfigureAwait(false);
             }
-            catch (OperationCanceledException) { }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                if (exception is not OperationCanceledException)
+                {
+                    _logger.Debug(exception, "KDE Connect device {DeviceId} stopped with an error.", _pairing.DeviceId);
+                }
+            }
         }
 
         _stop.Dispose();
