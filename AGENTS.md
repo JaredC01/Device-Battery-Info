@@ -441,9 +441,12 @@ Design knowledge that is not obvious from the code alone:
   - Discovery is mDNS `_kdeconnect._udp` (TXT `id`/`name`/`type`, SRV port; the desktop app announces port
     0 and listens on 1716). Windows browses through `DnsServiceBrowse` (dnsapi, `WindowsKdeConnectBrowser`);
     a raw multicast query there gets no answer from the phone because the firewall drops it. Linux and
-    macOS use `MulticastKdeConnectBrowser` (raw query, `MdnsMessage` parser), which is not yet tested on
-    real hardware. The picker leaves out a KDE Connect app on this machine (`WithoutThisMachine`): "This
-    computer" already reads that battery, and the Windows app never sends one.
+    macOS use `MulticastKdeConnectBrowser` (raw query, `MdnsMessage` parser). The picker leaves out a KDE
+    Connect app on this machine (`WithoutThisMachine`): "This computer" already reads that battery, and
+    the Windows app never sends one. On Linux the desktop app answers with an SRV host that carries a
+    conflict suffix (`cachyos-x8664-10.local`) and no A record, so neither the host name nor an address
+    matches; `MdnsMessage.Parse` therefore takes the sender address of a response as the address of any
+    SRV host it names without one.
   - Each config entry gets its own identity: a self-signed P-256 certificate whose CN is a fresh 32-hex
     device id, stored as PKCS#12 in the secret `kdeConnectIdentity`, plus the device's certificate pinned
     in `kdeConnectPeerCertificate`. `KdeConnectPairing.ToString` leaves the identity out. Keep the original
