@@ -44,6 +44,7 @@ internal static class BatterySourceRegistration
 
         services.AddSingleton<RefreshRequests>();
         services.AddSingleton<KdeConnectResolver>();
+        services.AddSingleton<KdeConnectAddressBook>();
         services.AddSingleton<IKdeConnectPairer, KdeConnectPairer>();
 
         services.AddSingleton<IBatterySourceProvider, SystemBatterySourceProvider>();

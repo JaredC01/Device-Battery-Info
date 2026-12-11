@@ -35,7 +35,7 @@ internal sealed class KdeConnectIdentity : IDisposable
         return Import(Convert.ToBase64String(created.Export(X509ContentType.Pfx)));
     }
 
-    // Loaded from PKCS#12 rather than kept as the ephemeral key: SChannel cannot serve TLS with one.
+    // SChannel cannot serve TLS with an ephemeral key.
     public static KdeConnectIdentity Import(string exported) =>
         new(X509CertificateLoader.LoadPkcs12(Convert.FromBase64String(exported), password: null), exported);
 

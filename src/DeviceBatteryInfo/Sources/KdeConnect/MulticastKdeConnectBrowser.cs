@@ -56,7 +56,7 @@ internal sealed class MulticastKdeConnectBrowser(ILogger logger) : IKdeConnectBr
         return KdeConnectAnnouncements.Assemble(records);
     }
 
-    // Answers go to the mDNS port by multicast, so listen there next to the system responder.
+    // Answers are multicast to 5353, so share that port with the system responder.
     private Socket Open()
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);

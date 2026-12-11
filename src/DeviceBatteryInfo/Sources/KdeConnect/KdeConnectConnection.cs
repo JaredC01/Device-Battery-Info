@@ -14,27 +14,37 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
         TimeSpan.FromSeconds(60),
     ];
 
+    // The phone only pushes changes, so the last value has to outlive a reconnect.
+    internal static readonly TimeSpan KeepThroughDrop = TimeSpan.FromMinutes(5);
+
     private readonly KdeConnectPairing _pairing;
     private readonly Func<string, CancellationToken, Task<IReadOnlyList<KdeConnectEndpoint>>> _resolve;
     private readonly Action _changed;
     private readonly ILogger _logger;
+    private readonly TimeProvider _time;
+    private readonly KdeConnectAddressBook? _addresses;
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _gate = new();
     private Task? _loop;
     private BatteryReading? _reading;
+    private DateTimeOffset? _droppedAt;
     private string _problem = "not connected yet";
 
     public KdeConnectConnection(
         KdeConnectPairing pairing,
         Func<string, CancellationToken, Task<IReadOnlyList<KdeConnectEndpoint>>> resolve,
         Action changed,
-        ILogger logger
+        ILogger logger,
+        TimeProvider? time = null,
+        KdeConnectAddressBook? addresses = null
     )
     {
         _pairing = pairing;
         _resolve = resolve;
         _changed = changed;
         _logger = logger.ForContext<KdeConnectConnection>();
+        _time = time ?? TimeProvider.System;
+        _addresses = addresses;
     }
 
     public KdeConnectPairing Pairing => _pairing;
@@ -45,7 +55,12 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
     {
         lock (_gate)
         {
-            return _reading ?? throw new KdeConnectException($"KDE Connect device {_pairing.DeviceId}: {_problem}.");
+            if (_reading is { } reading && (_droppedAt is not { } since || _time.GetUtcNow() - since < KeepThroughDrop))
+            {
+                return reading;
+            }
+
+            throw new KdeConnectException($"KDE Connect device {_pairing.DeviceId}: {_problem}.");
         }
     }
 
@@ -53,19 +68,17 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
     {
         using var identity = KdeConnectIdentity.Import(_pairing.Identity);
         var pinned = Convert.FromBase64String(_pairing.PeerCertificate);
-        KdeConnectEndpoint? lastGood = null;
         var failures = 0;
 
         while (!stop.IsCancellationRequested)
         {
-            if (await OpenAsync(identity, pinned, lastGood, stop).ConfigureAwait(false) is not { } link)
+            if (await OpenAsync(identity, pinned, stop).ConfigureAwait(false) is not { } link)
             {
                 await DelayAsync(Backoff[Math.Min(failures++, Backoff.Length - 1)], stop).ConfigureAwait(false);
                 continue;
             }
 
             failures = 0;
-            lastGood = link.Endpoint;
             await using (link.Link.ConfigureAwait(false))
             {
                 var unpaired = await PumpAsync(link.Link, stop).ConfigureAwait(false);
@@ -82,16 +95,27 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
     private async Task<(KdeConnectLink Link, KdeConnectEndpoint Endpoint)?> OpenAsync(
         KdeConnectIdentity identity,
         byte[] pinned,
-        KdeConnectEndpoint? lastGood,
         CancellationToken stop
     )
     {
-        IReadOnlyList<KdeConnectEndpoint> endpoints;
+        if (_pairing.Host is { Length: > 0 } host)
+        {
+            return await TryAsync(ParseHost(host)).ConfigureAwait(false);
+        }
+
+        // A locked phone ignores mDNS but still accepts a connection.
+        var remembered = _addresses is null
+            ? null
+            : await _addresses.RecallAsync(_pairing.DeviceId, stop).ConfigureAwait(false);
+        if (remembered is not null && await TryAsync(remembered).ConfigureAwait(false) is { } direct)
+        {
+            return direct;
+        }
+
+        IReadOnlyList<KdeConnectEndpoint> found;
         try
         {
-            endpoints = _pairing.Host is { Length: > 0 } host
-                ? [ParseHost(host)]
-                : [.. (lastGood is null ? [] : new[] { lastGood }), .. await _resolve(_pairing.DeviceId, stop).ConfigureAwait(false)];
+            found = await _resolve(_pairing.DeviceId, stop).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -99,13 +123,33 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
             return null;
         }
 
-        if (endpoints.Count == 0)
+        var endpoints = found.Distinct().Where(e => e != remembered).ToArray();
+        if (endpoints.Length == 0)
         {
-            SetProblem("not found on the network");
+            if (remembered is null)
+            {
+                SetProblem("not found on the network");
+            }
+
             return null;
         }
 
-        foreach (var endpoint in endpoints.Distinct())
+        foreach (var endpoint in endpoints)
+        {
+            if (await TryAsync(endpoint).ConfigureAwait(false) is { } link)
+            {
+                if (_addresses is not null)
+                {
+                    await _addresses.RememberAsync(_pairing.DeviceId, endpoint, stop).ConfigureAwait(false);
+                }
+
+                return link;
+            }
+        }
+
+        return null;
+
+        async Task<(KdeConnectLink Link, KdeConnectEndpoint Endpoint)?> TryAsync(KdeConnectEndpoint endpoint)
         {
             try
             {
@@ -113,18 +157,22 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
                     .ConnectAsync(endpoint, identity, _pairing.DeviceId, pinned, stop)
                     .ConfigureAwait(false);
                 _logger.Information("KDE Connect device {DeviceId} connected at {Endpoint}.", _pairing.DeviceId, endpoint);
+                lock (_gate)
+                {
+                    _droppedAt = null;
+                }
+
                 return (link, endpoint);
             }
             catch (KdeConnectException exception)
             {
                 SetProblem(exception.Message);
+                return null;
             }
         }
-
-        return null;
     }
 
-    // True when the device dropped the pairing, which needs the user to pair again.
+    // True when the device dropped the pairing.
     private async Task<bool> PumpAsync(KdeConnectLink link, CancellationToken stop)
     {
         try
@@ -147,7 +195,7 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
                         "KDE Connect device {DeviceId} is no longer paired with Macro Deck; edit the device to pair it again.",
                         _pairing.DeviceId
                     );
-                    SetProblem("no longer paired, edit the device to pair it again");
+                    SetProblem("no longer paired, edit the device to pair it again", forget: true);
                     return true;
                 }
             }
@@ -159,20 +207,33 @@ internal sealed class KdeConnectConnection : IAsyncDisposable
             SetProblem($"connection lost ({exception.Message})");
         }
 
+        if (!stop.IsCancellationRequested)
+        {
+            _logger.Information("KDE Connect device {DeviceId} disconnected: {Problem}.", _pairing.DeviceId, _problem);
+        }
+
         return false;
     }
 
-    private void SetProblem(string problem)
+    private void SetProblem(string problem, bool forget = false)
     {
         bool hadReading;
         lock (_gate)
         {
             hadReading = _reading is not null;
-            _reading = null;
             _problem = problem;
+            if (forget)
+            {
+                _reading = null;
+                _droppedAt = null;
+            }
+            else
+            {
+                _droppedAt ??= _time.GetUtcNow();
+            }
         }
 
-        if (hadReading)
+        if (hadReading && forget)
         {
             _changed();
         }

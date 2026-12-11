@@ -26,7 +26,7 @@ internal sealed class KdeConnectLink : IAsyncDisposable
 
     public X509Certificate2 PeerCertificate { get; }
 
-    // The side that dials is the TLS server in KDE Connect, so this only ever needs outbound traffic.
+    // In KDE Connect the dialing side is the TLS server.
     public static async Task<KdeConnectLink> ConnectAsync(
         KdeConnectEndpoint endpoint,
         KdeConnectIdentity identity,
@@ -149,7 +149,7 @@ internal sealed class KdeConnectLink : IAsyncDisposable
         _writeGate.Dispose();
     }
 
-    // A phone that drops off the network sends no FIN; these find out within about a minute.
+    // A phone that leaves the network sends no FIN.
     private static void EnableKeepAlive(Socket socket)
     {
         socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);

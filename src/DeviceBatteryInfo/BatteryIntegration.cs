@@ -25,6 +25,7 @@ public sealed partial class BatteryIntegration(
     IKdeConnectPairer kdeConnectPairer,
     DeviceAccessProblems accessProblems,
     HostBatteryPublisher hostBatteries,
+    KdeConnectAddressBook kdeConnectAddresses,
     ILogger logger
 ) : IPluginIntegration, IVariableProvider, IEventProvider, IConfigFlowProvider
 {
@@ -43,6 +44,7 @@ public sealed partial class BatteryIntegration(
     private readonly IKdeConnectPairer _kdeConnectPairer = kdeConnectPairer;
     private readonly DeviceAccessProblems _accessProblems = accessProblems;
     private readonly HostBatteryPublisher _hostBatteries = hostBatteries;
+    private readonly KdeConnectAddressBook _kdeConnectAddresses = kdeConnectAddresses;
     private readonly ILogger _logger = logger.ForContext<BatteryIntegration>();
 
     private IIntegrationContext? _context;
@@ -60,6 +62,7 @@ public sealed partial class BatteryIntegration(
     public async Task InitializeAsync(IIntegrationContext context)
     {
         _context = context;
+        _kdeConnectAddresses.Attach(context.Storage);
         AttachBatteryCatalog(context.Batteries);
 
         _registry.Changed -= OnSnapshotChanged;
@@ -96,6 +99,7 @@ public sealed partial class BatteryIntegration(
         _registry.Changed -= OnSnapshotChanged;
         _catalog.Changed -= OnDeviceCatalogChanged;
         DetachBatteryCatalog();
+        _kdeConnectAddresses.Detach();
         _context = null;
         _sink = null;
         _catalogDevices = null;

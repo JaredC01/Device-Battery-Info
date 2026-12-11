@@ -139,7 +139,10 @@ app (an Android phone, say, or a Linux laptop) on the same network as Macro Deck
 app itself and pairs with it as a device named after the computer (for example
 "Macro Deck - DESKTOP-1234"), so nothing needs to be installed on the computer, and a KDE Connect desktop
 app that is already running there does not get in the way. The device pushes every change of its level
-and charging state, so a reading is never older than the last change. The connection is outbound only
+and charging state, so a reading is never older than the last change. When the connection drops, the
+plugin reconnects on its own and keeps showing the last value for up to five minutes. The plugin remembers the address the device last answered at and calls it there first, because a locked
+Android phone no longer answers the network search; give the phone a fixed IP address in the router if
+it often gets a new one. The connection is outbound only
 and the device is found by mDNS, which on Windows goes through the system's own DNS client, so no
 firewall rule is needed there. If the device's battery saver stops the KDE Connect app in the
 background, exempt the app.

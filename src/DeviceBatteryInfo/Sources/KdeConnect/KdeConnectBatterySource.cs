@@ -20,6 +20,8 @@ internal sealed class KdeConnectBatterySourceProvider(
     DeviceCatalog catalog,
     KdeConnectResolver resolver,
     RefreshRequests refreshRequests,
+    KdeConnectAddressBook addresses,
+    TimeProvider time,
     ILogger logger
 ) : IBatterySourceProvider, IAsyncDisposable, IDisposable
 {
@@ -55,7 +57,7 @@ internal sealed class KdeConnectBatterySourceProvider(
                         retired.Add(connection);
                     }
 
-                    connection = new KdeConnectConnection(slot.KdeConnect!, resolver.ResolveAsync, refreshRequests.Request, logger);
+                    connection = new KdeConnectConnection(slot.KdeConnect!, resolver.ResolveAsync, refreshRequests.Request, logger, time, addresses);
                     _connections[slot.Id] = connection;
                     connection.Start();
                 }

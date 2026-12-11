@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DeviceBatteryInfo.Core;
 using DeviceBatteryInfo.Sources.KdeConnect;
+using MacroDeck.Sdk.Storage;
 using NUnit.Framework;
 
 namespace DeviceBatteryInfo.Tests;
@@ -14,6 +15,15 @@ namespace DeviceBatteryInfo.Tests;
 public sealed class KdeConnectLinkTests
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private long _ticks = DateTimeOffset.UtcNow.UtcTicks;
+
+        public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref _ticks), TimeSpan.Zero);
+
+        public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
+    }
 
     private sealed class FakePhone : IDisposable
     {
@@ -74,6 +84,8 @@ public sealed class KdeConnectLinkTests
 
             return Encoding.UTF8.GetString([.. bytes]);
         }
+
+        public void Leave() => _listener.Stop();
 
         public void Dispose()
         {
@@ -255,7 +267,7 @@ public sealed class KdeConnectLinkTests
     }
 
     [Test]
-    public async Task A_paired_connection_serves_the_pushed_value_and_fails_once_the_phone_leaves()
+    public async Task A_paired_connection_serves_the_pushed_value_through_a_reconnect_and_fails_once_the_phone_stays_gone()
     {
         using var phone = new FakePhone();
         using var macroDeck = KdeConnectIdentity.Create();
@@ -266,13 +278,15 @@ public sealed class KdeConnectLinkTests
             Convert.ToBase64String(phone.Identity.Certificate.RawData)
         );
         var changes = 0;
+        var time = new ManualTimeProvider();
 
         var accepting = phone.AcceptAsync();
         await using var connection = new KdeConnectConnection(
             pairing,
             (_, _) => Task.FromResult<IReadOnlyList<KdeConnectEndpoint>>([phone.Endpoint]),
             () => Interlocked.Increment(ref changes),
-            Serilog.Core.Logger.None
+            Serilog.Core.Logger.None,
+            time
         );
         connection.Start();
         var side = await accepting;
@@ -285,9 +299,136 @@ public sealed class KdeConnectLinkTests
         Assert.That(request.GetProperty("type").GetString(), Is.EqualTo("kdeconnect.battery.request"));
         Assert.That(connection.Read(), Is.EqualTo(BatteryReading.FromPercent(41, BatteryStatus.Discharging)));
 
+        // The phone pushes only changes, so a reconnect brings no value.
         await side.DisposeAsync();
-        await Eventually(() => Volatile.Read(ref changes) > 1);
-        Assert.Throws<KdeConnectException>(() => connection.Read());
+        var again = await phone.AcceptAsync();
+        Assert.That((await again.ReadAsync()).GetProperty("type").GetString(), Is.EqualTo("kdeconnect.battery.request"));
+        time.Advance(KdeConnectConnection.KeepThroughDrop * 2);
+        Assert.That(connection.Read(), Is.EqualTo(BatteryReading.FromPercent(41, BatteryStatus.Discharging)));
+
+        phone.Leave();
+        await again.DisposeAsync();
+        await Eventually(() =>
+        {
+            time.Advance(KdeConnectConnection.KeepThroughDrop);
+            try
+            {
+                connection.Read();
+                return false;
+            }
+            catch (KdeConnectException)
+            {
+                return true;
+            }
+        });
+    }
+
+    private sealed class MemoryStorage : IIntegrationStorage
+    {
+        public Dictionary<string, string> Files { get; } = [];
+
+        public Task<IntegrationStorageReadResult> ReadAsync(
+            string key,
+            Func<string, bool>? isValid,
+            CancellationToken cancellationToken
+        ) =>
+            Task.FromResult(
+                !Files.TryGetValue(key, out var content) ? IntegrationStorageReadResult.Missing
+                : isValid?.Invoke(content) != false ? IntegrationStorageReadResult.Found(content)
+                : IntegrationStorageReadResult.Unreadable
+            );
+
+        public Task WriteAsync(string key, string content, CancellationToken cancellationToken)
+        {
+            Files[key] = content;
+            return Task.CompletedTask;
+        }
+
+        public Task DeleteAsync(string key, CancellationToken cancellationToken)
+        {
+            Files.Remove(key);
+            return Task.CompletedTask;
+        }
+    }
+
+    [Test]
+    public async Task A_remembered_address_outlives_the_plugin_and_ignores_a_damaged_file()
+    {
+        var storage = new MemoryStorage();
+        var before = new KdeConnectAddressBook(Serilog.Core.Logger.None);
+        before.Attach(storage);
+        await before.RememberAsync("phone", new KdeConnectEndpoint("192.168.2.91", 1716), CancellationToken.None);
+
+        var after = new KdeConnectAddressBook(Serilog.Core.Logger.None);
+        after.Attach(storage);
+        Assert.That(
+            await after.RecallAsync("phone", CancellationToken.None),
+            Is.EqualTo(new KdeConnectEndpoint("192.168.2.91", 1716))
+        );
+        Assert.That(await after.RecallAsync("tablet", CancellationToken.None), Is.Null);
+
+        storage.Files[KdeConnectAddressBook.StorageKey] = "not json";
+        var damaged = new KdeConnectAddressBook(Serilog.Core.Logger.None);
+        damaged.Attach(storage);
+        Assert.That(await damaged.RecallAsync("phone", CancellationToken.None), Is.Null);
+    }
+
+    [Test]
+    public async Task A_device_is_dialed_at_its_remembered_address_without_searching_and_a_found_one_is_remembered()
+    {
+        using var phone = new FakePhone();
+        using var macroDeck = KdeConnectIdentity.Create();
+        var pairing = new KdeConnectPairing(
+            phone.Identity.DeviceId,
+            null,
+            macroDeck.Export(),
+            Convert.ToBase64String(phone.Identity.Certificate.RawData)
+        );
+
+        // A locked phone ignores mDNS.
+        var searches = 0;
+        var remembered = new KdeConnectAddressBook(Serilog.Core.Logger.None);
+        remembered.Attach(new MemoryStorage());
+        await remembered.RememberAsync(phone.Identity.DeviceId, phone.Endpoint, CancellationToken.None);
+        var accepting = phone.AcceptAsync();
+        await using (
+            var connection = new KdeConnectConnection(
+                pairing,
+                (_, _) =>
+                {
+                    Interlocked.Increment(ref searches);
+                    return Task.FromResult<IReadOnlyList<KdeConnectEndpoint>>([]);
+                },
+                () => { },
+                Serilog.Core.Logger.None,
+                addresses: remembered
+            )
+        )
+        {
+            connection.Start();
+            await using var side = await accepting;
+            Assert.That(Volatile.Read(ref searches), Is.Zero);
+        }
+
+        var fresh = new KdeConnectAddressBook(Serilog.Core.Logger.None);
+        fresh.Attach(new MemoryStorage());
+        accepting = phone.AcceptAsync();
+        await using (
+            var connection = new KdeConnectConnection(
+                pairing,
+                (_, _) => Task.FromResult<IReadOnlyList<KdeConnectEndpoint>>([phone.Endpoint]),
+                () => { },
+                Serilog.Core.Logger.None,
+                addresses: fresh
+            )
+        )
+        {
+            connection.Start();
+            await using var side = await accepting;
+            await Eventually(() =>
+                fresh.RecallAsync(phone.Identity.DeviceId, CancellationToken.None).GetAwaiter().GetResult() == phone.Endpoint
+            );
+        }
     }
 
     [Test]

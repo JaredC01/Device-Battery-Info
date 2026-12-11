@@ -23,7 +23,7 @@ internal static class KdeConnectProtocol
 
     public const int MaxLineLength = 64 * 1024;
 
-    // The KDE Connect apps strip these characters from a device name and cut it at 32 characters.
+    // As the KDE Connect apps sanitize device names.
     private const string NameInvalidCharacters = "\"',;:.!?()[]<>";
     private const int MaxNameLength = 32;
 
@@ -42,7 +42,7 @@ internal static class KdeConnectProtocol
             ["deviceName"] = DeviceName,
             ["deviceType"] = "desktop",
             ["protocolVersion"] = ProtocolVersion,
-            // Advertising only the battery keeps the phone from loading any other plugin for us.
+            // Only the battery, so the phone loads no other plugin for us.
             ["incomingCapabilities"] = new JsonArray(BatteryType),
             ["outgoingCapabilities"] = new JsonArray(BatteryRequestType),
         };

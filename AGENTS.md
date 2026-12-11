@@ -98,7 +98,7 @@ tests/DeviceBatteryInfo.Tests/
   DeviceConfigFlowTests.cs        the config flow end to end, the way the host drives it
   KdeConnectConfigFlowTests.cs    the KDE Connect details and pair steps against FakeKdeConnect's pairer
   KdeConnectProtocolTests.cs      packets, the verification code, mDNS parsing and assembly
-  KdeConnectLinkTests.cs          handshake, pinning, pairing and the connection against a loopback TLS
+  KdeConnectLinkTests.cs          handshake, pinning, pairing, the connection and its address book against a loopback TLS
                                   fake phone
   DeviceEntryReaderTests.cs       config entries -> device slots, including the legacy keys
   DeviceFamilyTests.cs            model ids, the catalog, DeviceFamilyProvider
@@ -447,6 +447,13 @@ Design knowledge that is not obvious from the code alone:
     conflict suffix (`cachyos-x8664-10.local`) and no A record, so neither the host name nor an address
     matches; `MdnsMessage.Parse` therefore takes the sender address of a response as the address of any
     SRV host it names without one.
+  - A locked Android phone drops every mDNS query (multicast and unicast alike) but still accepts a TCP
+    connection on 1716, checked on a real phone. So `KdeConnectAddressBook` keeps the last address each
+    device answered at in the integration storage (`IIntegrationContext.Storage`, key
+    `kde-connect-addresses`, attached in `InitializeAsync`; a self-registering `macrodeck-plugin run` has no
+    data directory, so there it is `UnavailableIntegrationStorage` and the addresses stay in memory), and `KdeConnectConnection` dials that address
+    first and only browses when it fails; an address found by browsing is remembered. A wrong address is
+    harmless: the pinned certificate refuses whoever answers there.
   - Each config entry gets its own identity: a self-signed P-256 certificate whose CN is a fresh 32-hex
     device id, stored as PKCS#12 in the secret `kdeConnectIdentity`, plus the device's certificate pinned
     in `kdeConnectPeerCertificate`. `KdeConnectPairing.ToString` leaves the identity out. Keep the original
@@ -459,7 +466,9 @@ Design knowledge that is not obvious from the code alone:
     upper case; this was checked against three codes from a real phone.
   - After pairing and on every connect the device sends `kdeconnect.battery` on its own and then pushes
     each change, so `KdeConnectConnection` keeps one link per device and a read returns the last pushed
-    value (it throws while disconnected, so the poll loop marks the device stale). A push calls
+    value. A link drop keeps that value for `KeepThroughDrop` (5 minutes) while it reconnects, because
+    the device does not resend an unchanged level on a new link; only after that, or at once when the
+    pairing is dropped, does a read throw, so the poll loop marks the device stale. A push calls
     `RefreshRequests.Request`, which wakes the poll loop. A `pair: false` at runtime means the device
     dropped the pairing; the user has to edit the entry to pair again.
   - `KdeConnectLinkTests` run the whole handshake, pinning, pairing and the connection against a fake
