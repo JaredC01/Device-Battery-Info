@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -226,6 +227,26 @@ public sealed class MdnsTests
         var found = KdeConnectAnnouncements.Assemble(MdnsMessage.Parse(Response("274e231cf3c34e0a98099a6797df6fd3", "Desktop", "desktop", 0, null)));
 
         Assert.That(found.Single().Endpoints, Is.EqualTo(new[] { new KdeConnectEndpoint("Android_X1.local", 1716) }));
+    }
+
+    [Test]
+    public void A_responder_without_an_address_record_is_reached_at_the_address_it_answered_from()
+    {
+        var packet = Response("e235d0b2583d4402ac560e51e99960f3", "cachyos", "desktop", 1716, null);
+
+        var found = KdeConnectAnnouncements.Assemble(MdnsMessage.Parse(packet, IPAddress.Parse("192.168.2.119")));
+
+        Assert.That(found.Single().Endpoints, Is.EqualTo(new[] { new KdeConnectEndpoint("192.168.2.119", 1716) }));
+    }
+
+    [Test]
+    public void An_address_record_wins_over_the_responders_address()
+    {
+        var packet = Response("dfe3af817c234567965de56990482ba9", "POCO", "phone", 1716, [192, 168, 2, 91]);
+
+        var found = KdeConnectAnnouncements.Assemble(MdnsMessage.Parse(packet, IPAddress.Parse("192.168.2.5")));
+
+        Assert.That(found.Single().Endpoints, Is.EqualTo(new[] { new KdeConnectEndpoint("192.168.2.91", 1716) }));
     }
 
     [Test]

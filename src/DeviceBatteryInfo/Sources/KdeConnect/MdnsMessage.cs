@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 
 namespace DeviceBatteryInfo.Sources.KdeConnect;
@@ -24,7 +25,32 @@ internal static class MdnsMessage
         return [.. query];
     }
 
-    public static IReadOnlyList<MdnsRecord> Parse(ReadOnlySpan<byte> packet)
+    // KDE Connect on Linux sends no A record, so the sender stands in for it.
+    public static IReadOnlyList<MdnsRecord> Parse(ReadOnlySpan<byte> packet, IPAddress? sender = null)
+    {
+        var records = ParseRecords(packet);
+        if (
+            sender is not { AddressFamily: AddressFamily.InterNetwork }
+            || packet.Length < 12
+            || (packet[2] & 0x80) == 0
+        )
+        {
+            return records;
+        }
+
+        var unresolved = records
+            .OfType<MdnsService>()
+            .Select(s => s.Host)
+            .Where(host => !records.OfType<MdnsAddress>().Any(a => SameName(a.Name, host)))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        return [.. records, .. unresolved.Select(host => new MdnsAddress(host, sender))];
+    }
+
+    private static bool SameName(string a, string b) =>
+        string.Equals(a.TrimEnd('.'), b.TrimEnd('.'), StringComparison.OrdinalIgnoreCase);
+
+    private static List<MdnsRecord> ParseRecords(ReadOnlySpan<byte> packet)
     {
         var records = new List<MdnsRecord>();
         if (packet.Length < 12)

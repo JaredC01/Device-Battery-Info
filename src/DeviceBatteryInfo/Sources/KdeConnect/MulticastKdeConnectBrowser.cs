@@ -44,8 +44,11 @@ internal sealed class MulticastKdeConnectBrowser(ILogger logger) : IKdeConnectBr
         {
             while (true)
             {
-                var received = await socket.ReceiveAsync(buffer, deadline.Token).ConfigureAwait(false);
-                records.AddRange(MdnsMessage.Parse(buffer.AsSpan(0, received)));
+                var received = await socket
+                    .ReceiveFromAsync(buffer, new IPEndPoint(IPAddress.Any, 0), deadline.Token)
+                    .ConfigureAwait(false);
+                var sender = (received.RemoteEndPoint as IPEndPoint)?.Address;
+                records.AddRange(MdnsMessage.Parse(buffer.AsSpan(0, received.ReceivedBytes), sender));
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
