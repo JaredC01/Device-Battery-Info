@@ -34,7 +34,10 @@
   },
   "license": "MIT",
   "permissions": [
-    "host:adb"
+    "host:adb",
+    "net:outbound",
+    "process:spawn",
+    "device:usb"
   ],
   "ai": {
     "interaction": false,

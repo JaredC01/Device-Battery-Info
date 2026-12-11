@@ -89,6 +89,10 @@ list, then accept the pairing request in the KDE Connect app and check that it s
 Macro Deck before you select **Continue**. A device that is not listed can be entered by its IP address
 under the advanced options.
 
+The plugin talks to the device directly and only inside your network: it finds it by mDNS and connects
+to it over TLS on port 1716. The device learns this computer's name, which the KDE Connect app shows as
+"Macro Deck - <computer name>". The pairing key stays in Macro Deck's encrypted settings.
+
 For an iPhone or iPad, add it as a **Bluetooth device** instead: iOS pauses the KDE Connect app as soon
 as it leaves the screen, so the level would only stay current while the app is open.
 

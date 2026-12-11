@@ -8,7 +8,7 @@ on:
 
 jobs:
   build-and-test:
-    # The Windows, macOS and Linux sources differ (Win32 power status and PowerShell PnP, pmset and
+    # The Windows, macOS and Linux sources differ (Win32 power status and cfgmgr32 PnP, pmset and
     # system_profiler, sysfs and BlueZ), so every platform builds and runs the tests.
     strategy:
       fail-fast: false
