@@ -1,6 +1,7 @@
 using DeviceBatteryInfo.Core;
 using DeviceBatteryInfo.Sources.Bluetooth;
 using DeviceBatteryInfo.Sources.Hid;
+using DeviceBatteryInfo.Sources.KdeConnect;
 using MacroDeck.Sdk.Android;
 
 namespace DeviceBatteryInfo.ConfigFlow;
@@ -8,9 +9,28 @@ namespace DeviceBatteryInfo.ConfigFlow;
 internal sealed class SystemDeviceDiscovery(
     IHidTransport hidTransport,
     IBluetoothBatteryReader bluetoothReader,
-    IAndroidDeviceManager android
+    IAndroidDeviceManager android,
+    IKdeConnectBrowser kdeConnectBrowser
 ) : IDeviceDiscovery
 {
+    private static readonly TimeSpan KdeConnectBrowseWindow = TimeSpan.FromSeconds(3);
+
+    public async Task<IReadOnlyList<KdeConnectDeviceCandidate>> ListKdeConnectDevicesAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        var found = await kdeConnectBrowser.BrowseAsync(KdeConnectBrowseWindow, cancellationToken);
+        return KdeConnectAnnouncements
+            .WithoutThisMachine(found, KdeConnectAnnouncements.OwnHosts())
+            .Select(a => new KdeConnectDeviceCandidate(
+                a.DeviceId,
+                a.Name,
+                a.Type,
+                [.. a.Endpoints.Select(e => e.ToString())]
+            ))
+            .ToArray();
+    }
+
     public async Task<IReadOnlyList<BluetoothDeviceCandidate>> ListBluetoothDevicesAsync(
         CancellationToken cancellationToken
     )

@@ -36,12 +36,14 @@ public sealed class DeviceConfigFlowTests
 
     private static DeviceConfigFlow Flow(
         IReadOnlyList<BatterySlot>? current = null,
-        FakeDiscovery? discovery = null
+        FakeDiscovery? discovery = null,
+        FakeKdeConnectPairer? pairer = null
     ) =>
         new(
             discovery ?? new FakeDiscovery(),
             TestModels.Catalog(),
             current ?? [],
+            pairer ?? new FakeKdeConnectPairer(),
             Serilog.Core.Logger.None
         );
 

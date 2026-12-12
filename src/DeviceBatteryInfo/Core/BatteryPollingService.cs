@@ -9,9 +9,11 @@ public sealed class BatteryPollingService(
     BatteryRegistry registry,
     ChargingInference charging,
     IOptionsMonitor<BatteryPluginOptions> options,
+    RefreshRequests refreshRequests,
     ILogger logger
 ) : BackgroundService
 {
+    private readonly RefreshRequests _refreshRequests = refreshRequests;
     private readonly IReadOnlyList<IBatterySourceProvider> _providers = providers.ToArray();
     private readonly BatteryRegistry _registry = registry;
     private readonly ChargingInference _charging = charging;
@@ -36,6 +38,21 @@ public sealed class BatteryPollingService(
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        _refreshRequests.Requested += OnRefreshRequested;
+        try
+        {
+            await PollLoopAsync(stoppingToken);
+        }
+        finally
+        {
+            _refreshRequests.Requested -= OnRefreshRequested;
+        }
+    }
+
+    private void OnRefreshRequested(object? sender, EventArgs e) => RequestRefresh();
+
+    private async Task PollLoopAsync(CancellationToken stoppingToken)
     {
         while (!stoppingToken.IsCancellationRequested)
         {

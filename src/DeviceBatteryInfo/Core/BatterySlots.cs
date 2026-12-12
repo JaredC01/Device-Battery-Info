@@ -11,8 +11,24 @@ public sealed record BatterySlot(
     string? BluetoothFriendlyName = null,
     string? AdbAddress = null,
     string? CatalogDeviceId = null,
-    Guid? EntryId = null
+    Guid? EntryId = null,
+    KdeConnectPairing? KdeConnect = null
 );
+
+// Identity is the exported private key, so it is left out of the printed form.
+public sealed record KdeConnectPairing(
+    string DeviceId,
+    string? Host,
+    string Identity,
+    string PeerCertificate
+)
+{
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("DeviceId = ").Append(DeviceId).Append(", Host = ").Append(Host);
+        return true;
+    }
+}
 
 public static class BatterySlots
 {

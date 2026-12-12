@@ -108,7 +108,7 @@ public sealed class AndroidDeviceDiscoveryTests
 {
     // Only the Android listing is exercised, so the HID and PnP readers are never touched.
     private static SystemDeviceDiscovery Discovery(FakeAndroidDeviceManager android) =>
-        new(null!, null!, android);
+        new(null!, null!, android, new FakeKdeConnectBrowser());
 
     [Test]
     public async Task Lists_attached_phones_with_their_battery_and_authorization()

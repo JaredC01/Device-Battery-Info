@@ -1,5 +1,6 @@
 using DeviceBatteryInfo.Core;
 using DeviceBatteryInfo.HostBatteries;
+using DeviceBatteryInfo.Sources.KdeConnect;
 using DeviceBatteryInfo.Sources;
 using MacroDeck.Plugin.Testing.Fakes;
 using Microsoft.Extensions.Options;
@@ -117,6 +118,7 @@ public sealed class CatalogNotificationTests
             registry,
             new ChargingInference(registry, TimeProvider.System),
             new StaticOptionsMonitor<BatteryPluginOptions>(options.Value),
+            new RefreshRequests(),
             Serilog.Core.Logger.None
         );
 
@@ -127,8 +129,10 @@ public sealed class CatalogNotificationTests
             catalog,
             TestModels.Catalog(),
             new NoDiscovery(),
+            new FakeKdeConnectPairer(),
             new DeviceAccessProblems(),
             new HostBatteryPublisher(catalog, registry, Serilog.Core.Logger.None),
+            new KdeConnectAddressBook(Serilog.Core.Logger.None),
             Serilog.Core.Logger.None
         );
     }

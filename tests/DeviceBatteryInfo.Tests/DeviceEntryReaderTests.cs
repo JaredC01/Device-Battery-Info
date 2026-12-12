@@ -47,6 +47,45 @@ public sealed class DeviceEntryReaderTests
     }
 
     [Test]
+    public async Task A_kde_connect_entry_carries_its_pairing()
+    {
+        var config = new FakeConfig(
+            (
+                Guid.Parse("00000000-0000-0000-0000-000000000001"),
+                "Phone",
+                new()
+                {
+                    ["type"] = "kde-connect",
+                    ["name"] = "Phone",
+                    ["kind"] = "tablet",
+                    ["kdeConnectDevice"] = "dfe3af817c234567965de56990482ba9",
+                    ["kdeConnectHost"] = "",
+                    ["kdeConnectIdentity"] = "identity",
+                    ["kdeConnectPeerCertificate"] = "certificate",
+                }
+            ),
+            (
+                Guid.Parse("00000000-0000-0000-0000-000000000002"),
+                "Unpaired",
+                new() { ["type"] = "kde-connect", ["name"] = "Unpaired" }
+            )
+        );
+
+        var slots = await DeviceEntryReader.ReadAsync(config, TestModels.Catalog(), CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(slots[0].Type, Is.EqualTo(DeviceType.KdeConnect));
+            Assert.That(slots[0].Kind, Is.EqualTo(BatterySourceKind.Tablet));
+            Assert.That(
+                slots[0].KdeConnect,
+                Is.EqualTo(new KdeConnectPairing("dfe3af817c234567965de56990482ba9", null, "identity", "certificate"))
+            );
+            Assert.That(slots[1].KdeConnect, Is.Null);
+        }
+    }
+
+    [Test]
     public async Task No_entries_yields_an_empty_list()
     {
         var slots = await DeviceEntryReader.ReadAsync(new FakeConfig(), TestModels.Catalog(), CancellationToken.None);
