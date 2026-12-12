@@ -35,6 +35,7 @@ internal sealed class RazerProtocol() : HidProtocol("Razer", vendorId: 0x1532, R
             new("Viper V2 Pro", 0x00A6, 0x00A5),
 			new("Viper V3 Pro SE", 0x00DF, 0x00DE),
             new("Basilisk X HyperSpeed", 0x0083),
+            new("Basilisk Ultimate", 0x0088, 0x0086),
         ];
 
     public override async Task<BatteryReading> ReadAsync(

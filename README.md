@@ -51,6 +51,7 @@ if it is the same brand.
 | Razer       | Viper V2 Pro                 | Mouse      | Dongle or cable   |                                                                            |
 | Razer       | Viper V3 Pro SE              | Mouse      | Dongle or cable   |                                                                            |
 | Razer       | Basilisk X HyperSpeed        | Mouse      | 2.4G dongle       | AA cell: the level is an estimate and it never charges.                    |
+| Razer       | Basilisk Ultimate            | Mouse      | Dock or cable     |                                                                            |
 | Logitech    | G502 Lightspeed              | Mouse      | Receiver or cable | The level is an estimate. No level while charging.                         |
 | Logitech    | G Pro X Superlight 2         | Mouse      | Receiver or cable |                                                                            |
 | Logitech    | G502 X PLUS                  | Mouse      | Receiver or cable |                                                                            |
