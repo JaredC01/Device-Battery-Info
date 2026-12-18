@@ -69,6 +69,8 @@ if it is the same brand.
 | MCHOSE      | V9 Pro                       | Headset    | Dongle            | Steps of 10%. Only "charging" while charging. Nothing while off.           |
 | SteelSeries | Rival 3 Wireless             | Mouse      | 2.4G dongle       | AAA cells: the level is an estimate, rechargeables read low.               |
 | ASUS        | ROG Strix Impact II Wireless | Mouse      | Dongle or cable   | Steps of 25%. Only "charging" while the cable is in. Nothing while asleep. |
+| Keychron    | G6 HE 8K                     | Mouse      | 2.4G receiver     | Swappable battery (never charges over cable). Passive listener: shows `--` until the next wake, reconnect or level change; nothing while asleep. |
+| Keychron    | G3                           | Mouse      | Receiver or cable | Passive listener: shows `--` on 2.4G until the next wake, reconnect or level change; nothing while asleep. Wired charging updates every 10 s (level reads lower while charging). |
 
 Own a device that is not listed?
 [Adding it](https://github.com/PyFlat/Device-Battery-Info/blob/main/docs/adding-a-device.md) is often a

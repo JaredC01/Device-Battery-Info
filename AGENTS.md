@@ -67,7 +67,7 @@ src/DeviceBatteryInfo/
                            ChargingInference (a rising level -> Charging, for sources that cannot tell),
                            RefreshRequests (a pushing source wakes the poll loop)
   Sources/                 one folder per backend (SystemBattery, Adb, Bluetooth, KdeConnect, and the HID brands
-                           Razer, Logitech, Corsair, Rapoo, Aula, Sony, SteelSeries, Mchose, Asus), each a
+                           Razer, Logitech, Corsair, Rapoo, Aula, Sony, SteelSeries, Mchose, Asus, Keychron), each a
                            pure parser + an IO wrapper behind an interface + IBatterySource(+Provider);
                            SystemBattery has ISystemPowerReader (Windows: kernel32, macOS: pmset,
                            Linux: /sys/class/power_supply) and Bluetooth has IBluetoothBatteryReader
@@ -106,7 +106,7 @@ tests/DeviceBatteryInfo.Tests/
   HidFamilyTests.cs               probing, path caching, identical units, refused (unopenable) devices
   HidProtocolTests.cs             a second protocol on the shared HID plumbing, dongle or cable, push-only
   <Brand>ProtocolTests.cs         per-brand HID frames captured on real hardware (Logitech, Corsair,
-                                  Rapoo, AULA, Sony, SteelSeries, MCHOSE, ASUS)
+                                  Rapoo, AULA, Sony, SteelSeries, MCHOSE, ASUS, Keychron)
   MacOsSourceTests.cs             pmset and system_profiler parsers, the Bluetooth snapshot, the system
                                   source
   LinuxSourceTests.cs             power_supply and BlueZ parsers, sysfs HID interface and unit keys
@@ -705,6 +705,23 @@ Design knowledge that is not obvious from the code alone:
   unplugging (4, then 3), so for `CableSettleTime` (60 s) after the last cable answer a dongle answer also
   reads as Charging with no percent, instead of a false Full. That timestamp lives on the singleton
   protocol, not per unit, as the cable and dongle paths of one mouse share nothing to key on.
+- **Keychron 8K mice push their battery passively on `FFC1:0001` (report `0xB6`) and are never written to.**
+  `Sources/Keychron/KeychronProtocol.cs` covers the G6 HE 8K (TurboLink 8K receiver `3434:D05A`; wired `D09D`
+  is omitted because the mouse uses a swappable cell, never charges over cable and pushes no reports wired) and
+  the G3 (wired `3434:D06E`, Ultra-Link 8K receiver `3434:D028`), mapped by passive observation on Windows and
+  verified against Bluetooth ground truth (G6 HE `0x63` = 99% vs. 99% BT; G3 `0x4D` = 77% vs. 76% BT). Neither
+  mouse pushes periodically on 2.4 GHz while idle, so the protocol keeps one zero-write background `IReportStream`
+  listener per device path (`IHidTransport.OpenReportStream`) and calls `RefreshRequests.Request` whenever a
+  pushed `B6 E2` status changes state, so sleeping mice are never woken. Layout: byte 2 is the link (`0x01`
+  wireless, `0x00` wired), byte 3 is the wireless connection state (`0x01` connected, `0x02` on `D05A` and
+  `0x00` with `FF` payload on `D028` when asleep, off or wired), byte 4 is the charge state (`0x00` discharging,
+  `0x03` charging), and byte 5 is the level (`1..100`). On wake `D05A` emits a zero-level placeholder
+  (`B6 E2 01 01 00 00`) about 200 ms before the real level, which `TryParseStatus` ignores so it never flashes
+  0%. Before the first push on startup `ReadAsync` returns `BatteryReading.Unavailable`; on sleep/disconnect it
+  throws so `BatteryRegistry` keeps the last reading and marks it stale. On the G3, cable `D06E` is listed
+  before receiver `D028` so wired charging (`B6 E2 00 00 03 <level>`, pushed every 10 s; raw level reads lower
+  while charging) wins while plugged in, and `PrewarmDongleListeners` keeps `D028` listening while wired so
+  unplugging catches its single reconnect push. Not tested: macOS and Linux.
 - **HID on macOS goes through IOKit directly (`Sources/Hid/MacHid.cs`), not through HidSharp.** HidSharp
   lists a device by `IORegistryEntryGetPath` and reopens it by `IORegistryEntryFromPath`, both capped at a
   512-byte `io_string_t`; a longer path fails with `kIOReturnBadArgument` and the device silently drops out

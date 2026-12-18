@@ -72,6 +72,8 @@ internal sealed class HidChannel(
 
     public Task<byte[]> GetFeatureAsync(byte reportId, CancellationToken cancellationToken) =>
         transport.GetFeatureAsync(DevicePath, reportId, budget ?? ReadBudget, cancellationToken);
+
+    public IReportStream OpenReportStream() => transport.OpenReportStream(DevicePath);
 }
 
 // Subclass it, list the devices and implement ReadAsync. Finding the device is done for you.
