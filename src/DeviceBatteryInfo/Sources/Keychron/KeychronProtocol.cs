@@ -27,6 +27,10 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
     private const byte ChargeCharging = 0x03;
 
     private static readonly TimeSpan ReadSlice = TimeSpan.FromMilliseconds(250);
+    private static readonly BatteryReading OfflineReading = BatteryReading.Unavailable with
+    {
+        IsStale = true,
+    };
 
     private readonly IHidTransport? _transport;
     private readonly RefreshRequests? _refreshRequests;
@@ -86,17 +90,21 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             PrewarmDongleListeners(device);
         }
 
+        if (listener.IsDisconnected)
+        {
+            return OfflineReading;
+        }
+
         if (listener.LastReading is { } live)
         {
-            if (listener.IsDisconnected)
-            {
-                throw new InvalidOperationException($"Keychron {device.Name} is asleep or disconnected.");
-            }
-
             return live;
         }
 
-        if (_readings is not null && await _readings.RecallAsync(device.Name, cancellationToken).ConfigureAwait(false) is { } cached)
+        if (
+            _readings is not null
+            && await _readings.RecallAsync(device.Name, cancellationToken).ConfigureAwait(false)
+                is { } cached
+        )
         {
             var status =
                 channel.ProductId != G3CableProductId && cached.Status == BatteryStatus.Charging
@@ -105,12 +113,7 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             return cached with { Status = status, IsStale = true };
         }
 
-        if (listener.IsDisconnected)
-        {
-            throw new InvalidOperationException($"Keychron {device.Name} is asleep or disconnected.");
-        }
-
-        return BatteryReading.Unavailable;
+        return OfflineReading;
     }
 
     internal static bool IsStatusReport(ReadOnlySpan<byte> report) =>
@@ -269,23 +272,30 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             return;
         }
 
-        if (reading is not null && _readings is { } store)
+        if (_readings is { } store)
         {
-            _ = RememberQuietlyAsync(store, modelName, reading);
+            _ = PersistQuietlyAsync(store, modelName, reading);
         }
 
         _refreshRequests?.Request();
     }
 
-    private static async Task RememberQuietlyAsync(
+    private static async Task PersistQuietlyAsync(
         KeychronReadingStore store,
         string modelName,
-        BatteryReading reading
+        BatteryReading? reading
     )
     {
         try
         {
-            await store.RememberAsync(modelName, reading, CancellationToken.None).ConfigureAwait(false);
+            if (reading is not null)
+            {
+                await store.RememberAsync(modelName, reading, CancellationToken.None).ConfigureAwait(false);
+            }
+            else
+            {
+                await store.ForgetAsync(modelName, CancellationToken.None).ConfigureAwait(false);
+            }
         }
         catch (ObjectDisposedException) { }
     }

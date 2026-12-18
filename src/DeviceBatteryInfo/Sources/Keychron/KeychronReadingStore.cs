@@ -12,6 +12,7 @@ public sealed class KeychronReadingStore(ILogger logger) : IDisposable
     private readonly ILogger _logger = logger.ForContext<KeychronReadingStore>();
     private readonly SemaphoreSlim _gate = new(1, 1);
     private Dictionary<string, StoredReading> _readings = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _forgotten = new(StringComparer.OrdinalIgnoreCase);
     private IIntegrationStorage? _storage;
     private bool _loaded;
 
@@ -63,37 +64,70 @@ public sealed class KeychronReadingStore(ILogger logger) : IDisposable
         try
         {
             await LoadAsync(cancellationToken).ConfigureAwait(false);
+            _forgotten.Remove(modelName);
             if (_readings.TryGetValue(modelName, out var known) && known == next)
             {
                 return;
             }
 
             _readings[modelName] = next;
-            if (_storage is { } storage)
-            {
-                try
-                {
-                    await storage
-                        .WriteAsync(
-                            StorageKey,
-                            JsonSerializer.Serialize(_readings),
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false);
-                }
-                catch (Exception exception) when (exception is not OperationCanceledException)
-                {
-                    _logger.Warning(
-                        exception,
-                        "Could not store the battery reading of Keychron {Model}.",
-                        modelName
-                    );
-                }
-            }
+            await WriteAsync(modelName, "store", cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    internal async Task ForgetAsync(string modelName, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await LoadAsync(cancellationToken).ConfigureAwait(false);
+            _forgotten.Add(modelName);
+            if (!_readings.Remove(modelName))
+            {
+                return;
+            }
+
+            await WriteAsync(modelName, "clear", cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task WriteAsync(
+        string modelName,
+        string action,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_storage is not { } storage)
+        {
+            return;
+        }
+
+        try
+        {
+            await storage
+                .WriteAsync(
+                    StorageKey,
+                    JsonSerializer.Serialize(_readings),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger.Warning(
+                exception,
+                "Could not {Action} the stored battery reading of Keychron {Model}.",
+                action,
+                modelName
+            );
         }
     }
 
@@ -116,6 +150,11 @@ public sealed class KeychronReadingStore(ILogger logger) : IDisposable
                 && Parse(result.Content) is { } stored
             )
             {
+                foreach (var model in _forgotten)
+                {
+                    stored.Remove(model);
+                }
+
                 foreach (var (model, reading) in _readings)
                 {
                     stored[model] = reading;

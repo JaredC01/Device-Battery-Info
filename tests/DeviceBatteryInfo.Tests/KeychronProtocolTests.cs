@@ -96,7 +96,7 @@ public sealed class KeychronProtocolTests
     }
 
     [Test]
-    public async Task Passive_listener_waits_unavailable_then_updates_and_throws_on_sleep()
+    public async Task Passive_listener_waits_offline_then_updates_and_goes_offline_immediately_on_sleep()
     {
         var stream = new FakeReportStream();
         var transport = new FakeKeychronTransport(
@@ -141,7 +141,11 @@ public sealed class KeychronProtocolTests
 
         var source = (await provider.DiscoverAsync(CancellationToken.None)).Single();
         var initial = await source.ReadAsync(CancellationToken.None);
-        Assert.That(initial, Is.EqualTo(BatteryReading.Unavailable));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(initial.HasValue, Is.False);
+            Assert.That(initial.IsStale, Is.True);
+        }
 
         // Placeholder frame must be ignored and must not trigger a refresh or zero reading.
         stream.Push(G6HeWakePlaceholder);
@@ -153,21 +157,30 @@ public sealed class KeychronProtocolTests
         {
             Assert.That(awake.Percent, Is.EqualTo(99));
             Assert.That(awake.Status, Is.EqualTo(BatteryStatus.Discharging));
+            Assert.That(awake.IsStale, Is.False);
             Assert.That(stream.WriteCount, Is.EqualTo(0));
         }
 
-        // Going to sleep throws so BatteryRegistry keeps the last value and marks it stale.
+        // Explicit sleep/off packet marks the device offline immediately with no percentage.
         stream.Push(G6HeDisconnected);
         Assert.That(await refreshSignal.WaitAsync(TimeSpan.FromSeconds(2)), Is.True);
-        Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await source.ReadAsync(CancellationToken.None)
-        );
+        var asleep = await source.ReadAsync(CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(asleep.HasValue, Is.False);
+            Assert.That(asleep.Percent, Is.Null);
+            Assert.That(asleep.IsStale, Is.True);
+        }
 
         // Waking up restores a fresh reading.
         stream.Push(G6HeWireless86);
         Assert.That(await refreshSignal.WaitAsync(TimeSpan.FromSeconds(2)), Is.True);
         var woken = await source.ReadAsync(CancellationToken.None);
-        Assert.That(woken.Percent, Is.EqualTo(86));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(woken.Percent, Is.EqualTo(86));
+            Assert.That(woken.IsStale, Is.False);
+        }
     }
 
     [Test]
@@ -230,7 +243,12 @@ public sealed class KeychronProtocolTests
 
         // Both cable and dongle present at startup: cable is chosen and dongle listener is prewarmed.
         var wiredSource = (await provider.DiscoverAsync(CancellationToken.None)).Single();
-        Assert.That(await wiredSource.ReadAsync(CancellationToken.None), Is.EqualTo(BatteryReading.Unavailable));
+        var initialWired = await wiredSource.ReadAsync(CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(initialWired.HasValue, Is.False);
+            Assert.That(initialWired.IsStale, Is.True);
+        }
 
         cableStream.Push(G3WiredCharging62);
         Assert.That(await refreshSignal.WaitAsync(TimeSpan.FromSeconds(2)), Is.True);
@@ -399,6 +417,33 @@ public sealed class KeychronProtocolTests
         }
 
         Assert.That(persisted?.Percent, Is.EqualTo(79));
+
+        // Turning the mouse off clears the persisted reading so the next restart stays offline.
+        stream.Push(G3Disconnected);
+        Assert.That(await refreshSignal.WaitAsync(TimeSpan.FromSeconds(2)), Is.True);
+        var offline = await source.ReadAsync(CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(offline.HasValue, Is.False);
+            Assert.That(offline.IsStale, Is.True);
+        }
+
+        var clearDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        while (DateTime.UtcNow < clearDeadline)
+        {
+            using var check = new KeychronReadingStore(Serilog.Core.Logger.None);
+            check.Attach(storage);
+            if (await check.RecallAsync("G3", CancellationToken.None) is null)
+            {
+                break;
+            }
+
+            await Task.Delay(25);
+        }
+
+        using var afterRestart = new KeychronReadingStore(Serilog.Core.Logger.None);
+        afterRestart.Attach(storage);
+        Assert.That(await afterRestart.RecallAsync("G3", CancellationToken.None), Is.Null);
     }
 
     private sealed class MemoryStorage : IIntegrationStorage

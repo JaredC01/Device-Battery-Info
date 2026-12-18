@@ -717,11 +717,13 @@ Design knowledge that is not obvious from the code alone:
   `0x00` with `FF` payload on `D028` when asleep, off or wired), byte 4 is the charge state (`0x00` discharging,
   `0x03` charging), and byte 5 is the level (`1..100`). On wake `D05A` emits a zero-level placeholder
   (`B6 E2 01 01 00 00`) about 200 ms before the real level, which `TryParseStatus` ignores so it never flashes
-  0%. Before the first live push on startup, `KeychronReadingStore` (`IIntegrationContext.Storage`, key
-  `keychron-readings`, attached in `InitializeAsync`) restores the last known level with `BatteryReading.IsStale`
-  set so the widget shows it dimmed (and skips trend/event recording) until the next live push arrives, or
-  `BatteryReading.Unavailable` before any reading has ever been seen; on sleep/disconnect `ReadAsync` throws so
-  `BatteryRegistry` keeps the last reading and marks it stale. On the G3, cable `D06E` is listed
+  0%. Explicit sleep/off frames (`B6 E2 01 02` on `D05A`, `B6 E2 01 00 FF...` on `D028`) clear the stored
+  reading in `KeychronReadingStore` (`IIntegrationContext.Storage`, key `keychron-readings`, attached in
+  `InitializeAsync`) and return `BatteryReading.Unavailable with { IsStale = true }` immediately so the device
+  switches to offline / `--` without waiting for the 3-poll failure window. On restart, if the last known state
+  was online, `KeychronReadingStore` restores the last known level with `BatteryReading.IsStale` set so the
+  widget shows it dimmed (and skips trend/event recording) until the next live push arrives; otherwise it starts
+  offline / `--`. On the G3, cable `D06E` is listed
   before receiver `D028` so wired charging (`B6 E2 00 00 03 <level>`, pushed every 10 s; raw level reads lower
   while charging) wins while plugged in, and `PrewarmDongleListeners` keeps `D028` listening while wired so
   unplugging catches its single reconnect push. Not tested: macOS and Linux.
