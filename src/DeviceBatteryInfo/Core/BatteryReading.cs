@@ -15,6 +15,9 @@ public sealed record BatteryReading
     // Status is the source's guess, so ChargingInference may replace it.
     public bool StatusIsAssumed { get; init; }
 
+    // Reading came from a cached value rather than a live poll; shown dimmed until fresh data arrives.
+    public bool IsStale { get; init; }
+
     public bool IsCharging => Status is BatteryStatus.Charging;
 
     public bool HasValue => Percent is not null || Status is not BatteryStatus.Unknown;

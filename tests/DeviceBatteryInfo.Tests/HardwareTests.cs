@@ -506,7 +506,7 @@ public sealed class HardwareTests
     public async Task Listens_for_keychron_battery_reports()
     {
         var transport = new HidSharpTransport(Serilog.Core.Logger.None);
-        using var protocol = new KeychronProtocol(transport, null, Serilog.Core.Logger.None);
+        using var protocol = new KeychronProtocol(transport, null, null, Serilog.Core.Logger.None);
         var candidates = protocol
             .Devices.SelectMany(d => d.ProductIds)
             .SelectMany(productId =>

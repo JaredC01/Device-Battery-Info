@@ -29,7 +29,7 @@ public sealed class BatteryTrendTracker
             return;
         }
 
-        if (current.Reading.Percent is not { } percent)
+        if (current.IsStale || current.Reading.Percent is not { } percent)
         {
             return;
         }

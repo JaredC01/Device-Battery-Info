@@ -3,6 +3,7 @@ using DeviceBatteryInfo.ConfigFlow;
 using DeviceBatteryInfo.Core;
 using DeviceBatteryInfo.HostBatteries;
 using DeviceBatteryInfo.Sources.KdeConnect;
+using DeviceBatteryInfo.Sources.Keychron;
 using DeviceBatteryInfo.Variables;
 using MacroDeck.Localization;
 using MacroDeck.Plugin.Hosting.Integrations.HostApis;
@@ -26,6 +27,7 @@ public sealed partial class BatteryIntegration(
     DeviceAccessProblems accessProblems,
     HostBatteryPublisher hostBatteries,
     KdeConnectAddressBook kdeConnectAddresses,
+    KeychronReadingStore keychronReadings,
     ILogger logger
 ) : IPluginIntegration, IVariableProvider, IEventProvider, IConfigFlowProvider
 {
@@ -45,6 +47,7 @@ public sealed partial class BatteryIntegration(
     private readonly DeviceAccessProblems _accessProblems = accessProblems;
     private readonly HostBatteryPublisher _hostBatteries = hostBatteries;
     private readonly KdeConnectAddressBook _kdeConnectAddresses = kdeConnectAddresses;
+    private readonly KeychronReadingStore _keychronReadings = keychronReadings;
     private readonly ILogger _logger = logger.ForContext<BatteryIntegration>();
 
     private IIntegrationContext? _context;
@@ -63,6 +66,7 @@ public sealed partial class BatteryIntegration(
     {
         _context = context;
         _kdeConnectAddresses.Attach(context.Storage);
+        _keychronReadings.Attach(context.Storage);
         AttachBatteryCatalog(context.Batteries);
 
         _registry.Changed -= OnSnapshotChanged;
@@ -100,6 +104,7 @@ public sealed partial class BatteryIntegration(
         _catalog.Changed -= OnDeviceCatalogChanged;
         DetachBatteryCatalog();
         _kdeConnectAddresses.Detach();
+        _keychronReadings.Detach();
         _context = null;
         _sink = null;
         _catalogDevices = null;
@@ -369,7 +374,7 @@ public sealed partial class BatteryIntegration(
 
     private void PublishEvents(BatteryReading? previous, BatterySnapshot current)
     {
-        if (_context is null)
+        if (_context is null || current.IsStale)
         {
             return;
         }

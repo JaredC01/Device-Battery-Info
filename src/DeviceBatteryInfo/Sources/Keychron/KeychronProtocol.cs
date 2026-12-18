@@ -30,6 +30,7 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
 
     private readonly IHidTransport? _transport;
     private readonly RefreshRequests? _refreshRequests;
+    private readonly KeychronReadingStore? _readings;
     private readonly ILogger _logger;
     private readonly ConcurrentDictionary<string, PathListener> _listeners = new(
         StringComparer.OrdinalIgnoreCase
@@ -37,11 +38,12 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
     private volatile bool _disposed;
 
     internal KeychronProtocol()
-        : this(null, null, null) { }
+        : this(null, null, null, null) { }
 
     public KeychronProtocol(
         IHidTransport? transport,
         RefreshRequests? refreshRequests,
+        KeychronReadingStore? readings,
         ILogger? logger
     )
         : base(
@@ -55,6 +57,7 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
     {
         _transport = transport;
         _refreshRequests = refreshRequests;
+        _readings = readings;
         _logger = (logger ?? Serilog.Core.Logger.None).ForContext<KeychronProtocol>();
     }
 
@@ -66,7 +69,7 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
         new("G3", G3CableProductId, G3DongleProductId),
     ];
 
-    public override Task<BatteryReading> ReadAsync(
+    public override async Task<BatteryReading> ReadAsync(
         HidChannel channel,
         HidDeviceInfo device,
         CancellationToken cancellationToken
@@ -83,12 +86,31 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             PrewarmDongleListeners(device);
         }
 
+        if (listener.LastReading is { } live)
+        {
+            if (listener.IsDisconnected)
+            {
+                throw new InvalidOperationException($"Keychron {device.Name} is asleep or disconnected.");
+            }
+
+            return live;
+        }
+
+        if (_readings is not null && await _readings.RecallAsync(device.Name, cancellationToken).ConfigureAwait(false) is { } cached)
+        {
+            var status =
+                channel.ProductId != G3CableProductId && cached.Status == BatteryStatus.Charging
+                    ? BatteryStatus.Discharging
+                    : cached.Status;
+            return cached with { Status = status, IsStale = true };
+        }
+
         if (listener.IsDisconnected)
         {
             throw new InvalidOperationException($"Keychron {device.Name} is asleep or disconnected.");
         }
 
-        return Task.FromResult(listener.LastReading ?? BatteryReading.Unavailable);
+        return BatteryReading.Unavailable;
     }
 
     internal static bool IsStatusReport(ReadOnlySpan<byte> report) =>
@@ -240,12 +262,32 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
         }
     }
 
-    private void OnStatusChanged()
+    private void OnStatusChanged(string modelName, BatteryReading? reading)
     {
-        if (!_disposed)
+        if (_disposed)
         {
-            _refreshRequests?.Request();
+            return;
         }
+
+        if (reading is not null && _readings is { } store)
+        {
+            _ = RememberQuietlyAsync(store, modelName, reading);
+        }
+
+        _refreshRequests?.Request();
+    }
+
+    private static async Task RememberQuietlyAsync(
+        KeychronReadingStore store,
+        string modelName,
+        BatteryReading reading
+    )
+    {
+        try
+        {
+            await store.RememberAsync(modelName, reading, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException) { }
     }
 
     private void OnListenerEnded(string devicePath, PathListener listener) =>
@@ -257,7 +299,7 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
         private readonly int _productId;
         private readonly string _modelName;
         private readonly Func<IReportStream> _openStream;
-        private readonly Action _onStatusChanged;
+        private readonly Action<string, BatteryReading?> _onStatusChanged;
         private readonly Action<string, PathListener> _onEnded;
         private readonly ILogger _logger;
         private readonly Lock _stateGate = new();
@@ -273,7 +315,7 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             int productId,
             string modelName,
             Func<IReportStream> openStream,
-            Action onStatusChanged,
+            Action<string, BatteryReading?> onStatusChanged,
             Action<string, PathListener> onEnded,
             ILogger logger
         )
@@ -392,7 +434,7 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
 
             if (changed)
             {
-                _onStatusChanged();
+                _onStatusChanged(_modelName, status.IsDisconnected ? null : status.Reading);
             }
         }
 

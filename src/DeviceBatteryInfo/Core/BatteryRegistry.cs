@@ -38,7 +38,7 @@ public sealed class BatteryRegistry(TimeProvider time)
             DisplayName = source.DisplayName,
             Kind = source.Kind,
             Reading = reading,
-            IsStale = false,
+            IsStale = reading.IsStale,
             UpdatedUtc = _time.GetUtcNow(),
         };
 

@@ -3,6 +3,7 @@ using DeviceBatteryInfo.Core;
 using DeviceBatteryInfo.Sources;
 using DeviceBatteryInfo.Sources.Hid;
 using DeviceBatteryInfo.Sources.Keychron;
+using MacroDeck.Sdk.Storage;
 using NUnit.Framework;
 
 namespace DeviceBatteryInfo.Tests;
@@ -122,7 +123,7 @@ public sealed class KeychronProtocolTests
         var refreshSignal = new SemaphoreSlim(0);
         refreshes.Requested += (_, _) => refreshSignal.Release();
 
-        using var protocol = new KeychronProtocol(transport, refreshes, Serilog.Core.Logger.None);
+        using var protocol = new KeychronProtocol(transport, refreshes, null, Serilog.Core.Logger.None);
         var family = new HidFamily([protocol], transport, Serilog.Core.Logger.None);
         var catalog = new DeviceCatalog();
         catalog.Set(
@@ -211,7 +212,7 @@ public sealed class KeychronProtocolTests
         var refreshSignal = new SemaphoreSlim(0);
         refreshes.Requested += (_, _) => refreshSignal.Release();
 
-        using var protocol = new KeychronProtocol(transport, refreshes, Serilog.Core.Logger.None);
+        using var protocol = new KeychronProtocol(transport, refreshes, null, Serilog.Core.Logger.None);
         var family = new HidFamily([protocol], transport, Serilog.Core.Logger.None);
         var catalog = new DeviceCatalog();
         catalog.Set(
@@ -254,6 +255,177 @@ public sealed class KeychronProtocolTests
             Assert.That(wireless.Status, Is.EqualTo(BatteryStatus.Discharging));
             Assert.That(dongleStream.WriteCount, Is.EqualTo(0));
             Assert.That(cableStream.WriteCount, Is.EqualTo(0));
+        }
+    }
+
+    [Test]
+    public async Task Remembered_readings_outlive_restarts_and_ignore_damaged_storage()
+    {
+        var storage = new MemoryStorage();
+        using (var before = new KeychronReadingStore(Serilog.Core.Logger.None))
+        {
+            before.Attach(storage);
+            await before.RememberAsync(
+                "G6 HE 8K",
+                BatteryReading.FromPercent(96, BatteryStatus.Discharging),
+                CancellationToken.None
+            );
+            await before.RememberAsync("G3", BatteryReading.Unavailable, CancellationToken.None);
+        }
+
+        using (var after = new KeychronReadingStore(Serilog.Core.Logger.None))
+        {
+            after.Attach(storage);
+            var recalled = await after.RecallAsync("G6 HE 8K", CancellationToken.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(recalled?.Percent, Is.EqualTo(96));
+                Assert.That(recalled?.Status, Is.EqualTo(BatteryStatus.Discharging));
+                Assert.That(await after.RecallAsync("G3", CancellationToken.None), Is.Null);
+            }
+        }
+
+        storage.Files[KeychronReadingStore.StorageKey] = "not json";
+        using (var damaged = new KeychronReadingStore(Serilog.Core.Logger.None))
+        {
+            damaged.Attach(storage);
+            Assert.That(await damaged.RecallAsync("G6 HE 8K", CancellationToken.None), Is.Null);
+        }
+    }
+
+    [Test]
+    public async Task Restored_reading_shows_stale_on_restart_until_a_live_frame_arrives()
+    {
+        var storage = new MemoryStorage();
+        using (var seed = new KeychronReadingStore(Serilog.Core.Logger.None))
+        {
+            seed.Attach(storage);
+            await seed.RememberAsync(
+                "G3",
+                BatteryReading.FromPercent(82, BatteryStatus.Charging),
+                CancellationToken.None
+            );
+        }
+
+        var stream = new FakeReportStream();
+        var transport = new FakeKeychronTransport(
+            new Dictionary<string, FakeReportStream>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["g3-dongle"] = stream,
+            },
+            [
+                new HidCandidate(
+                    "g3-dongle",
+                    KeychronProtocol.KeychronVendorId,
+                    KeychronProtocol.G3DongleProductId,
+                    4,
+                    "Keychron Ultra-Link 8K",
+                    0,
+                    InputReportLength: 64,
+                    OutputReportLength: 64,
+                    UsagePage: KeychronProtocol.VendorUsagePage,
+                    Usage: KeychronProtocol.VendorUsage
+                ),
+            ]
+        );
+        var refreshes = new RefreshRequests();
+        var refreshSignal = new SemaphoreSlim(0);
+        refreshes.Requested += (_, _) => refreshSignal.Release();
+
+        using var store = new KeychronReadingStore(Serilog.Core.Logger.None);
+        store.Attach(storage);
+        using var protocol = new KeychronProtocol(transport, refreshes, store, Serilog.Core.Logger.None);
+        var family = new HidFamily([protocol], transport, Serilog.Core.Logger.None);
+        var catalog = new DeviceCatalog();
+        catalog.Set(
+            [
+                new BatterySlot(
+                    "g3",
+                    "Keychron G3",
+                    BatterySourceKind.Mouse,
+                    DeviceType.Catalog,
+                    CatalogDeviceId: "keychron-g3"
+                ),
+            ]
+        );
+        var provider = new DeviceFamilyProvider([family], catalog);
+
+        var source = (await provider.DiscoverAsync(CancellationToken.None)).Single();
+        var restored = await source.ReadAsync(CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(restored.Percent, Is.EqualTo(82));
+            Assert.That(restored.Status, Is.EqualTo(BatteryStatus.Discharging));
+            Assert.That(restored.IsStale, Is.True);
+        }
+
+        // Registry keeps the stale flag and BatteryTrendTracker ignores cached startup readings.
+        var registry = new BatteryRegistry(TimeProvider.System);
+        var trend = new BatteryTrendTracker(registry);
+        registry.Update(source, restored);
+        Assert.That(registry.TryGet("g3", out var staleSnapshot), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(staleSnapshot.IsStale, Is.True);
+            Assert.That(trend.GetTrend(staleSnapshot), Is.Null);
+        }
+
+        // Live wake packet flips the reading fresh and updates persisted storage.
+        stream.Push(G3Wireless79);
+        Assert.That(await refreshSignal.WaitAsync(TimeSpan.FromSeconds(2)), Is.True);
+        var live = await source.ReadAsync(CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(live.Percent, Is.EqualTo(79));
+            Assert.That(live.Status, Is.EqualTo(BatteryStatus.Discharging));
+            Assert.That(live.IsStale, Is.False);
+            Assert.That(stream.WriteCount, Is.EqualTo(0));
+        }
+
+        // Wait briefly for the fire-and-forget write to land, then confirm a fresh store sees 79%.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        BatteryReading? persisted = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            using var check = new KeychronReadingStore(Serilog.Core.Logger.None);
+            check.Attach(storage);
+            persisted = await check.RecallAsync("G3", CancellationToken.None);
+            if (persisted?.Percent == 79)
+            {
+                break;
+            }
+
+            await Task.Delay(25);
+        }
+
+        Assert.That(persisted?.Percent, Is.EqualTo(79));
+    }
+
+    private sealed class MemoryStorage : IIntegrationStorage
+    {
+        public Dictionary<string, string> Files { get; } = [];
+
+        public Task<IntegrationStorageReadResult> ReadAsync(
+            string key,
+            Func<string, bool>? isValid,
+            CancellationToken cancellationToken
+        ) =>
+            Task.FromResult(
+                !Files.TryGetValue(key, out var content) ? IntegrationStorageReadResult.Missing
+                : isValid?.Invoke(content) != false ? IntegrationStorageReadResult.Found(content)
+                : IntegrationStorageReadResult.Unreadable
+            );
+
+        public Task WriteAsync(string key, string content, CancellationToken cancellationToken)
+        {
+            Files[key] = content;
+            return Task.CompletedTask;
+        }
+
+        public Task DeleteAsync(string key, CancellationToken cancellationToken)
+        {
+            Files.Remove(key);
+            return Task.CompletedTask;
         }
     }
 

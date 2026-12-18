@@ -4,6 +4,7 @@ using DeviceBatteryInfo.Sources.Adb;
 using DeviceBatteryInfo.Sources.Bluetooth;
 using DeviceBatteryInfo.Sources.Hid;
 using DeviceBatteryInfo.Sources.KdeConnect;
+using DeviceBatteryInfo.Sources.Keychron;
 using DeviceBatteryInfo.Sources.SystemBattery;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -45,6 +46,7 @@ internal static class BatterySourceRegistration
         services.AddSingleton<RefreshRequests>();
         services.AddSingleton<KdeConnectResolver>();
         services.AddSingleton<KdeConnectAddressBook>();
+        services.AddSingleton<KeychronReadingStore>();
         services.AddSingleton<IKdeConnectPairer, KdeConnectPairer>();
 
         services.AddSingleton<IBatterySourceProvider, SystemBatterySourceProvider>();
