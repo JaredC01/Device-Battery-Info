@@ -12,24 +12,76 @@ public sealed class KeychronReadingStore(ILogger logger) : IDisposable
     private readonly ILogger _logger = logger.ForContext<KeychronReadingStore>();
     private readonly SemaphoreSlim _gate = new(1, 1);
     private Dictionary<string, StoredReading> _readings = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _forgotten = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, StoredReading> _persisted = new(StringComparer.OrdinalIgnoreCase);
     private IIntegrationStorage? _storage;
     private bool _loaded;
+    private bool _disposed;
+    private bool _hasPendingWrite;
+
+    internal bool HasPendingWrite => Volatile.Read(ref _hasPendingWrite);
 
     // A development run has no storage; readings then live only in memory.
     internal void Attach(IIntegrationStorage storage)
     {
-        _storage = storage is UnavailableIntegrationStorage ? null : storage;
-        _loaded = false;
-        if (_storage is null)
+        _gate.Wait();
+        try
         {
-            _logger.Debug("No integration storage; Keychron readings are kept in memory only.");
+            if (_disposed)
+            {
+                return;
+            }
+
+            _storage = storage is UnavailableIntegrationStorage ? null : storage;
+            _loaded = false;
+            _persisted.Clear();
+            Volatile.Write(ref _hasPendingWrite, _storage is not null && _readings.Count > 0);
+            if (_storage is null)
+            {
+                _logger.Debug("No integration storage; Keychron readings are kept in memory only.");
+            }
+        }
+        finally
+        {
+            _gate.Release();
         }
     }
 
-    internal void Detach() => _storage = null;
+    internal void Detach()
+    {
+        _gate.Wait();
+        try
+        {
+            if (_disposed)
+            {
+                return;
+            }
 
-    public void Dispose() => _gate.Dispose();
+            _storage = null;
+            _loaded = false;
+            _persisted.Clear();
+            Volatile.Write(ref _hasPendingWrite, false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    // Retain the managed semaphore (no WaitHandle is ever allocated) so queued waiters never fault.
+    public void Dispose()
+    {
+        _gate.Wait();
+        try
+        {
+            _disposed = true;
+            _storage = null;
+            Volatile.Write(ref _hasPendingWrite, false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
 
     internal async Task<BatteryReading?> RecallAsync(
         string modelName,
@@ -39,6 +91,11 @@ public sealed class KeychronReadingStore(ILogger logger) : IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (_disposed)
+            {
+                return null;
+            }
+
             await LoadAsync(cancellationToken).ConfigureAwait(false);
             return _readings.TryGetValue(modelName, out var stored) ? stored.ToReading() : null;
         }
@@ -63,35 +120,24 @@ public sealed class KeychronReadingStore(ILogger logger) : IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await LoadAsync(cancellationToken).ConfigureAwait(false);
-            _forgotten.Remove(modelName);
-            if (_readings.TryGetValue(modelName, out var known) && known == next)
+            if (_disposed)
             {
                 return;
             }
 
+            await LoadAsync(cancellationToken).ConfigureAwait(false);
             _readings[modelName] = next;
-            await WriteAsync(modelName, "store", cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
-
-    internal async Task ForgetAsync(string modelName, CancellationToken cancellationToken)
-    {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            await LoadAsync(cancellationToken).ConfigureAwait(false);
-            _forgotten.Add(modelName);
-            if (!_readings.Remove(modelName))
+            if (_storage is null)
             {
                 return;
             }
 
-            await WriteAsync(modelName, "clear", cancellationToken).ConfigureAwait(false);
+            if (_persisted.TryGetValue(modelName, out var written) && written == next && !HasPendingWrite)
+            {
+                return;
+            }
+
+            await FlushAsync(modelName, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -99,35 +145,30 @@ public sealed class KeychronReadingStore(ILogger logger) : IDisposable
         }
     }
 
-    private async Task WriteAsync(
-        string modelName,
-        string action,
-        CancellationToken cancellationToken
-    )
+    internal async Task FlushIfPendingAsync(CancellationToken cancellationToken)
     {
-        if (_storage is not { } storage)
+        if (!HasPendingWrite)
         {
             return;
         }
 
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await storage
-                .WriteAsync(
-                    StorageKey,
-                    JsonSerializer.Serialize(_readings),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            if (_disposed || _storage is null)
+            {
+                return;
+            }
+
+            await LoadAsync(cancellationToken).ConfigureAwait(false);
+            if (HasPendingWrite)
+            {
+                await FlushAsync("cached", cancellationToken).ConfigureAwait(false);
+            }
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        finally
         {
-            _logger.Warning(
-                exception,
-                "Could not {Action} the stored battery reading of Keychron {Model}.",
-                action,
-                modelName
-            );
+            _gate.Release();
         }
     }
 
@@ -140,6 +181,7 @@ public sealed class KeychronReadingStore(ILogger logger) : IDisposable
         }
 
         _loaded = true;
+        var hasDirtyInMemory = _readings.Count > 0;
         try
         {
             var result = await storage
@@ -150,13 +192,18 @@ public sealed class KeychronReadingStore(ILogger logger) : IDisposable
                 && Parse(result.Content) is { } stored
             )
             {
-                foreach (var model in _forgotten)
-                {
-                    stored.Remove(model);
-                }
-
+                _persisted = new Dictionary<string, StoredReading>(
+                    stored,
+                    StringComparer.OrdinalIgnoreCase
+                );
+                hasDirtyInMemory = false;
                 foreach (var (model, reading) in _readings)
                 {
+                    if (!_persisted.TryGetValue(model, out var disk) || disk != reading)
+                    {
+                        hasDirtyInMemory = true;
+                    }
+
                     stored[model] = reading;
                 }
 
@@ -166,6 +213,46 @@ public sealed class KeychronReadingStore(ILogger logger) : IDisposable
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             _logger.Warning(exception, "Could not read the stored Keychron battery readings.");
+        }
+
+        if (hasDirtyInMemory)
+        {
+            Volatile.Write(ref _hasPendingWrite, true);
+            await FlushAsync("cached", cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            Volatile.Write(ref _hasPendingWrite, false);
+        }
+    }
+
+    private async Task FlushAsync(string modelName, CancellationToken cancellationToken)
+    {
+        if (_storage is not { } storage)
+        {
+            return;
+        }
+
+        var snapshot = new Dictionary<string, StoredReading>(
+            _readings,
+            StringComparer.OrdinalIgnoreCase
+        );
+        try
+        {
+            await storage
+                .WriteAsync(StorageKey, JsonSerializer.Serialize(snapshot), cancellationToken)
+                .ConfigureAwait(false);
+            _persisted = snapshot;
+            Volatile.Write(ref _hasPendingWrite, false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            Volatile.Write(ref _hasPendingWrite, true);
+            _logger.Warning(
+                exception,
+                "Could not store the battery reading of Keychron {Model}.",
+                modelName
+            );
         }
     }
 

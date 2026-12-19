@@ -80,7 +80,6 @@ internal interface IHidTransport
         CancellationToken cancellationToken
     ) => throw new NotSupportedException();
 
-    // Opens a report stream for a protocol that passively listens in the background.
     IReportStream OpenReportStream(string devicePath) => throw new NotSupportedException();
 }
 

@@ -67,8 +67,8 @@ src/DeviceBatteryInfo/
                            ChargingInference (a rising level -> Charging, for sources that cannot tell),
                            RefreshRequests (a pushing source wakes the poll loop)
   Sources/                 one folder per backend (SystemBattery, Adb, Bluetooth, KdeConnect, and the HID brands
-                           Razer, Logitech, Corsair, Rapoo, Aula, Sony, SteelSeries, Mchose, Asus, Keychron), each a
-                           pure parser + an IO wrapper behind an interface + IBatterySource(+Provider);
+                           Razer, Logitech, Corsair, Rapoo, Aula, Sony, SteelSeries, Mchose, Asus and Keychron),
+                           each a pure parser + an IO wrapper behind an interface + IBatterySource(+Provider);
                            SystemBattery has ISystemPowerReader (Windows: kernel32, macOS: pmset,
                            Linux: /sys/class/power_supply) and Bluetooth has IBluetoothBatteryReader
                            (Windows: cfgmgr32, macOS: system_profiler plus pmset accps, Linux:
@@ -710,23 +710,22 @@ Design knowledge that is not obvious from the code alone:
   is omitted because the mouse uses a swappable cell, never charges over cable and pushes no reports wired) and
   the G3 (wired `3434:D06E`, Ultra-Link 8K receiver `3434:D028`), mapped by passive observation on Windows and
   verified against Bluetooth ground truth (G6 HE `0x63` = 99% vs. 99% BT; G3 `0x4D` = 77% vs. 76% BT). Neither
-  mouse pushes periodically on 2.4 GHz while idle, so the protocol keeps one zero-write background `IReportStream`
-  listener per device path (`IHidTransport.OpenReportStream`) and calls `RefreshRequests.Request` whenever a
-  pushed `B6 E2` status changes state, so sleeping mice are never woken. Layout: byte 2 is the link (`0x01`
-  wireless, `0x00` wired), byte 3 is the wireless connection state (`0x01` connected, `0x02` on `D05A` and
-  `0x00` with `FF` payload on `D028` when asleep, off or wired), byte 4 is the charge state (`0x00` discharging,
-  `0x03` charging), and byte 5 is the level (`1..100`). On wake `D05A` emits a zero-level placeholder
-  (`B6 E2 01 01 00 00`) about 200 ms before the real level, which `TryParseStatus` ignores so it never flashes
-  0%. Explicit sleep/off frames (`B6 E2 01 02` on `D05A`, `B6 E2 01 00 FF...` on `D028`) clear the stored
-  reading in `KeychronReadingStore` (`IIntegrationContext.Storage`, key `keychron-readings`, attached in
-  `InitializeAsync`) and return `BatteryReading.Unavailable with { IsStale = true }` immediately so the device
-  switches to offline / `--` without waiting for the 3-poll failure window. On restart, if the last known state
-  was online, `KeychronReadingStore` restores the last known level with `BatteryReading.IsStale` set so the
-  widget shows it dimmed (and skips trend/event recording) until the next live push arrives; otherwise it starts
-  offline / `--`. On the G3, cable `D06E` is listed
+  mouse pushes periodically on 2.4 GHz while idle, so the protocol keeps one zero-write `LongRunning`
+  `IReportStream` listener per path (`IHidTransport.OpenReportStream`, stopping automatically if the path goes
+  unread past `ListenerIdleTimeout`) and calls `RefreshRequests.Request` whenever a pushed `B6 E2` status
+  changes state, so sleeping mice are never woken. Layout: byte 2 is the link (`0x01` wireless, `0x00` wired),
+  byte 3 is the wireless connection state (`0x01` connected, `0x02` on `D05A` and `0x00` with `FF` payload on
+  `D028` when asleep, off or wired), byte 4 is the charge state (`0x00` discharging, `0x03` charging), and byte
+  5 is the level (`1..100`). On wake `D05A` emits a zero-level placeholder (`B6 E2 01 01 00 00`) about 200 ms
+  before the real level, which `TryParseStatus` ignores so it never flashes 0%. Explicit sleep/off frames keep
+  the last live reading with `BatteryReading.IsStale` set so the widget dims it immediately (skipping trend
+  and event recording so `battery-low` does not re-fire on wake) while keeping the value persisted in
+  `KeychronReadingStore` (`IIntegrationContext.Storage`, key `keychron-readings`, attached in
+  `InitializeAsync`) for dimming across restarts until the next live push. On the G3, cable `D06E` is listed
   before receiver `D028` so wired charging (`B6 E2 00 00 03 <level>`, pushed every 10 s; raw level reads lower
-  while charging) wins while plugged in, and `PrewarmDongleListeners` keeps `D028` listening while wired so
-  unplugging catches its single reconnect push. Not tested: macOS and Linux.
+  while charging) wins while plugged in, `PreferEarlierProductId` makes `HidFamily` re-resolve from `D028` to
+  `D06E` when the cable appears in that slot's candidate list, and `PrewarmDongleListeners` keeps `D028`
+  listening while wired so unplugging catches its single reconnect push. Not tested: macOS and Linux.
 - **HID on macOS goes through IOKit directly (`Sources/Hid/MacHid.cs`), not through HidSharp.** HidSharp
   lists a device by `IORegistryEntryGetPath` and reopens it by `IORegistryEntryFromPath`, both capped at a
   512-byte `io_string_t`; a longer path fails with `kIOReturnBadArgument` and the device silently drops out

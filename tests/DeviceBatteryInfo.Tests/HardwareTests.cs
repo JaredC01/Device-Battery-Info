@@ -528,8 +528,8 @@ public sealed class HardwareTests
             );
         }
 
-        // Open passive listeners and wait briefly for any live push (e.g. G3 wired 10 s push or mouse wake).
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var observed = 0;
         var tasks = candidates.Select(candidate =>
             Task.Run(
                 () =>
@@ -543,13 +543,20 @@ public sealed class HardwareTests
                             continue;
                         }
 
+                        var parsed = KeychronProtocol.TryParseStatus(report);
+                        if (parsed is null)
+                        {
+                            continue;
+                        }
+
+                        Interlocked.Increment(ref observed);
                         var hex = string.Join(
                             " ",
                             report.Take(10).Select(b =>
                                 b.ToString("X2", System.Globalization.CultureInfo.InvariantCulture)
                             )
                         );
-                        var parsed = KeychronProtocol.TryParseStatus(report) switch
+                        var summary = parsed switch
                         {
                             { IsDisconnected: true } => "asleep/disconnected",
                             { Reading: { } r } =>
@@ -558,7 +565,7 @@ public sealed class HardwareTests
                         };
                         HardwareReport.Line(
                             $"Keychron {candidate.ProductId:X4} {DateTime.Now:HH:mm:ss}",
-                            $"{hex} = {parsed}"
+                            $"{hex} = {summary}"
                         );
                         return;
                     }
@@ -568,6 +575,11 @@ public sealed class HardwareTests
         );
 
         await Task.WhenAll(tasks);
+
+        if (Volatile.Read(ref observed) == 0)
+        {
+            Assert.Inconclusive("No Keychron 0xB6 status report arrived within 12 seconds.");
+        }
     }
 
     // Stands in for Razer Synapse polling the same control interface.

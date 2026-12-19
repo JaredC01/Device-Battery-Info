@@ -104,6 +104,11 @@ internal abstract class HidProtocol(
     // on its own schedule, slower than the default budgets.
     public virtual TimeSpan? ReadBudget => null;
 
+    // True when HidFamily should re-resolve a cached path if an earlier ProductId appears for this unit.
+    public virtual bool PreferEarlierProductId => false;
+
+    public virtual void OnPathSwitched(string previousPath, string nextPath) { }
+
     public abstract IReadOnlyList<HidDeviceInfo> Devices { get; }
 
     // Send the request through the channel and parse the response. Throw when the device does not

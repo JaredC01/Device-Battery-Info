@@ -179,14 +179,14 @@ internal sealed class HidFamily(
         CancellationToken cancellationToken
     )
     {
-        if (
-            _resolvedPaths.TryGetValue(slot.Id, out var cached)
-            && candidates.FirstOrDefault(c =>
+        var previous = _resolvedPaths.TryGetValue(slot.Id, out var cached)
+            ? candidates.FirstOrDefault(c =>
                 string.Equals(c.Path, cached, StringComparison.OrdinalIgnoreCase)
-            ) is { } known
-        )
+            )
+            : null;
+        if (previous is not null && !HasEarlierProductId(model, candidates, previous.ProductId))
         {
-            return known;
+            return previous;
         }
 
         HidCandidate? fallback = null;
@@ -204,6 +204,18 @@ internal sealed class HidFamily(
                 );
                 _ = await model.Protocol.ReadAsync(channel, model.Device, cancellationToken);
                 _resolvedPaths[slot.Id] = candidate.Path;
+                if (
+                    previous is not null
+                    && !string.Equals(
+                        previous.Path,
+                        candidate.Path,
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
+                {
+                    model.Protocol.OnPathSwitched(previous.Path, candidate.Path);
+                }
+
                 _logger.Information(
                     "HID device {DeviceId} answered on interface {Interface} ({Product}).",
                     slot.Id,
@@ -226,5 +238,29 @@ internal sealed class HidFamily(
 
         // Nothing answered; keep a path so the device shows as stale instead of disappearing.
         return fallback ?? candidates[0];
+    }
+
+    private static bool HasEarlierProductId(
+        HidModel model,
+        IReadOnlyList<HidCandidate> candidates,
+        int currentProductId
+    )
+    {
+        if (!model.Protocol.PreferEarlierProductId)
+        {
+            return false;
+        }
+
+        var currentRank = Array.IndexOf(model.Device.ProductIds, currentProductId);
+        if (currentRank <= 0)
+        {
+            return false;
+        }
+
+        return candidates.Any(c =>
+        {
+            var rank = Array.IndexOf(model.Device.ProductIds, c.ProductId);
+            return rank >= 0 && rank < currentRank;
+        });
     }
 }

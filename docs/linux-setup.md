@@ -2,9 +2,9 @@
 
 Most of the plugin works on Linux without any setup: this computer's battery, Android phones through
 Macro Deck's adb, and Bluetooth devices. **Only the USB devices from the "Other devices" catalog** (Razer,
-Logitech, Corsair, Rapoo, AULA, Sony, SteelSeries, MCHOSE, ASUS and Keychron) need a one-time permission. If Macro Deck
-shows the problem *"Linux needs a one-time permission to read a device"* for this plugin, this page is
-the fix.
+Logitech, Corsair, Rapoo, AULA, Sony, SteelSeries, MCHOSE, ASUS and Keychron) need a one-time permission.
+If Macro Deck shows the problem *"Linux needs a one-time permission to read a device"* for this plugin, this
+page is the fix.
 
 ## Why it is needed
 

@@ -44,9 +44,9 @@ src/DeviceBatteryInfo/
   ConfigFlow/              the device config flow (add/edit steps, discovery, the "Other devices" catalog)
   Core/                    IBatterySource, BatteryReading, BatteryRegistry, BatteryPollingService,
                            BatteryPluginOptions, DeviceCatalog, DeviceAccessProblems, RefreshRequests
-  Sources/                 one folder per backend (SystemBattery, Adb, Bluetooth, KdeConnect, and the HID brands Razer,
-                           Logitech, Corsair, Rapoo, Aula, Sony, SteelSeries, Mchose, Asus, Keychron): a pure parser, an IO
-                           wrapper behind an interface, and an IBatterySource(+Provider).
+  Sources/                 one folder per backend (SystemBattery, Adb, Bluetooth, KdeConnect, and the HID brands
+                           Razer, Logitech, Corsair, Rapoo, Aula, Sony, SteelSeries, Mchose, Asus and Keychron):
+                           a pure parser, an IO wrapper behind an interface, and an IBatterySource(+Provider).
                            Hid/ is the shared HID transport, base class and family; a brand adds one
                            protocol file whose device list is one line per supported model
   Variables/               slot x field -> VariableDefinition, and the reverse resolve

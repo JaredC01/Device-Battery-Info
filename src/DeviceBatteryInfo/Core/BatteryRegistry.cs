@@ -61,7 +61,10 @@ public sealed class BatteryRegistry(TimeProvider time)
                     DisplayName = source.DisplayName,
                     Kind = source.Kind,
                     Reading = previousReading,
-                    IsStale = failures >= staleAfter,
+                    IsStale =
+                        existing?.Snapshot.IsStale == true
+                        || previousReading.IsStale
+                        || failures >= staleAfter,
                     UpdatedUtc = existing?.Snapshot.UpdatedUtc ?? _time.GetUtcNow(),
                 };
 

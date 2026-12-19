@@ -47,7 +47,8 @@ public sealed class BatteryTrendTracker
     public BatteryTrend? GetTrend(BatterySnapshot snapshot)
     {
         if (
-            snapshot.Reading.Percent is not { } percent
+            snapshot.IsStale
+            || snapshot.Reading.Percent is not { } percent
             || !_segments.TryGetValue(snapshot.Id, out var segment)
             || segment.IsCharging != snapshot.Reading.IsCharging
         )

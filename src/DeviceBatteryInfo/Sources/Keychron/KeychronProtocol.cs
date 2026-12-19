@@ -26,6 +26,9 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
     private const byte ChargeDischarging = 0x00;
     private const byte ChargeCharging = 0x03;
 
+    // A listener whose path stops being polled (for example after removing the mouse) exits on its own.
+    internal static readonly TimeSpan ListenerIdleTimeout = TimeSpan.FromMinutes(2);
+
     private static readonly TimeSpan ReadSlice = TimeSpan.FromMilliseconds(250);
     private static readonly BatteryReading OfflineReading = BatteryReading.Unavailable with
     {
@@ -35,20 +38,32 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
     private readonly IHidTransport? _transport;
     private readonly RefreshRequests? _refreshRequests;
     private readonly KeychronReadingStore? _readings;
+    private readonly TimeProvider _time;
     private readonly ILogger _logger;
-    private readonly ConcurrentDictionary<string, PathListener> _listeners = new(
+    private readonly Lock _lifecycleGate = new();
+    private readonly Dictionary<string, PathListener> _listeners = new(
         StringComparer.OrdinalIgnoreCase
     );
-    private volatile bool _disposed;
+    private readonly ConcurrentDictionary<Task, byte> _pendingWrites = new();
+    private bool _disposed;
 
     internal KeychronProtocol()
-        : this(null, null, null, null) { }
+        : this(null, null, null, null, null) { }
 
     public KeychronProtocol(
         IHidTransport? transport,
         RefreshRequests? refreshRequests,
         KeychronReadingStore? readings,
         ILogger? logger
+    )
+        : this(transport, refreshRequests, readings, logger, null) { }
+
+    internal KeychronProtocol(
+        IHidTransport? transport,
+        RefreshRequests? refreshRequests,
+        KeychronReadingStore? readings,
+        ILogger? logger,
+        TimeProvider? time
     )
         : base(
             "Keychron",
@@ -62,8 +77,11 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
         _transport = transport;
         _refreshRequests = refreshRequests;
         _readings = readings;
+        _time = time ?? TimeProvider.System;
         _logger = (logger ?? Serilog.Core.Logger.None).ForContext<KeychronProtocol>();
     }
+
+    public override bool PreferEarlierProductId => true;
 
     // Cable before dongle on the G3 so wired charging takes priority when both are plugged in.
     // The G6 HE 8K uses a swappable battery, never charges over cable, and sends no reports wired.
@@ -79,10 +97,14 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
         CancellationToken cancellationToken
     )
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var listener = EnsureListener(channel.DevicePath, channel.ProductId, device.Name, channel.OpenReportStream);
+        var listener = EnsureListener(
+            channel.DevicePath,
+            channel.ProductId,
+            device.Name,
+            channel.OpenReportStream
+        );
 
         // Keep the G3 receiver listening while wired so unplugging catches its single reconnect push.
         if (channel.ProductId == G3CableProductId)
@@ -90,14 +112,15 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             PrewarmDongleListeners(device);
         }
 
-        if (listener.IsDisconnected)
+        if (_readings is { HasPendingWrite: true })
         {
-            return OfflineReading;
+            await _readings.FlushIfPendingAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        if (listener.LastReading is { } live)
+        var (live, disconnected) = listener.Snapshot();
+        if (live is not null)
         {
-            return live;
+            return disconnected ? live with { IsStale = true } : live;
         }
 
         if (
@@ -168,7 +191,9 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
 
             if (level == 0)
             {
-                return KeychronStatus.FromReading(new BatteryReading { Status = BatteryStatus.Charging });
+                return KeychronStatus.FromReading(
+                    new BatteryReading { Status = BatteryStatus.Charging }
+                );
             }
 
             if (level > 100)
@@ -187,15 +212,45 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
         return null;
     }
 
+    public override void OnPathSwitched(string previousPath, string nextPath)
+    {
+        PathListener? previous;
+        lock (_lifecycleGate)
+        {
+            _listeners.TryGetValue(previousPath, out previous);
+        }
+
+        previous?.MarkStale();
+    }
+
     public void Dispose()
     {
-        _disposed = true;
-        foreach (var path in _listeners.Keys.ToArray())
+        PathListener[] active;
+        lock (_lifecycleGate)
         {
-            if (_listeners.TryRemove(path, out var listener))
+            if (_disposed)
             {
-                listener.Dispose();
+                return;
             }
+
+            _disposed = true;
+            active = [.. _listeners.Values];
+            _listeners.Clear();
+        }
+
+        foreach (var listener in active)
+        {
+            listener.Dispose();
+        }
+
+        var tasks = active.Select(l => l.Completion).Concat(_pendingWrites.Keys).ToArray();
+        if (tasks.Length > 0)
+        {
+            try
+            {
+                Task.WhenAll(tasks).Wait(TimeSpan.FromSeconds(1));
+            }
+            catch (AggregateException) { }
         }
     }
 
@@ -206,36 +261,31 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
         Func<IReportStream> openStream
     )
     {
-        if (_listeners.TryGetValue(devicePath, out var existing) && !existing.HasEnded)
+        PathListener created;
+        lock (_lifecycleGate)
         {
-            return existing;
-        }
+            ObjectDisposedException.ThrowIf(_disposed, this);
 
-        var created = new PathListener(
-            devicePath,
-            productId,
-            modelName,
-            openStream,
-            OnStatusChanged,
-            OnListenerEnded,
-            _logger
-        );
+            if (_listeners.TryGetValue(devicePath, out var existing) && existing.TryTouch())
+            {
+                return existing;
+            }
 
-        var active = _listeners.AddOrUpdate(
-            devicePath,
-            created,
-            (_, current) => current.HasEnded ? created : current
-        );
-        if (ReferenceEquals(active, created))
-        {
+            created = new PathListener(
+                devicePath,
+                productId,
+                modelName,
+                openStream,
+                _time,
+                OnStatusChanged,
+                OnListenerEnded,
+                _logger
+            );
+            _listeners[devicePath] = created;
             created.Start();
         }
-        else
-        {
-            created.Dispose();
-        }
 
-        return active;
+        return created;
     }
 
     private void PrewarmDongleListeners(HidDeviceInfo device)
@@ -248,11 +298,7 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
         foreach (
             var candidate in _transport
                 .FindCandidates(VendorId, G3DongleProductId, interfaceNumber: null, 0)
-                .Where(c =>
-                    !c.CouldNotOpen
-                    && c.OutputReportLength >= ReportLength
-                    && c.HasUsage(UsagePage, Usage)
-                )
+                .Where(MatchesVendorInterface)
         )
         {
             var path = candidate.Path;
@@ -265,43 +311,62 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
         }
     }
 
+    private bool MatchesVendorInterface(HidCandidate candidate) =>
+        !candidate.CouldNotOpen
+        && candidate.OutputReportLength >= ReportLength
+        && candidate.HasUsage(UsagePage, Usage);
+
     private void OnStatusChanged(string modelName, BatteryReading? reading)
     {
-        if (_disposed)
+        lock (_lifecycleGate)
         {
-            return;
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        if (_readings is { } store)
-        {
-            _ = PersistQuietlyAsync(store, modelName, reading);
+            if (reading is not null && _readings is { } store)
+            {
+                var task = RememberQuietlyAsync(store, modelName, reading);
+                _pendingWrites[task] = 0;
+                _ = task.ContinueWith(
+                    t => _pendingWrites.TryRemove(t, out _),
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            }
         }
 
         _refreshRequests?.Request();
     }
 
-    private static async Task PersistQuietlyAsync(
+    private static async Task RememberQuietlyAsync(
         KeychronReadingStore store,
         string modelName,
-        BatteryReading? reading
+        BatteryReading reading
     )
     {
         try
         {
-            if (reading is not null)
-            {
-                await store.RememberAsync(modelName, reading, CancellationToken.None).ConfigureAwait(false);
-            }
-            else
-            {
-                await store.ForgetAsync(modelName, CancellationToken.None).ConfigureAwait(false);
-            }
+            await store.RememberAsync(modelName, reading, CancellationToken.None).ConfigureAwait(false);
         }
         catch (ObjectDisposedException) { }
     }
 
-    private void OnListenerEnded(string devicePath, PathListener listener) =>
-        _listeners.TryRemove(new KeyValuePair<string, PathListener>(devicePath, listener));
+    private void OnListenerEnded(string devicePath, PathListener listener)
+    {
+        lock (_lifecycleGate)
+        {
+            if (
+                _listeners.TryGetValue(devicePath, out var current)
+                && ReferenceEquals(current, listener)
+            )
+            {
+                _listeners.Remove(devicePath);
+            }
+        }
+    }
 
     private sealed class PathListener : IDisposable
     {
@@ -309,22 +374,28 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
         private readonly int _productId;
         private readonly string _modelName;
         private readonly Func<IReportStream> _openStream;
+        private readonly TimeProvider _time;
         private readonly Action<string, BatteryReading?> _onStatusChanged;
         private readonly Action<string, PathListener> _onEnded;
         private readonly ILogger _logger;
         private readonly Lock _stateGate = new();
         private readonly CancellationTokenSource _cts = new();
         private readonly CancellationToken _stopToken;
+        private readonly TaskCompletionSource _completed = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         private BatteryReading? _lastReading;
         private bool _isDisconnected;
+        private bool _retired;
+        private long _lastTouchedTicks;
         private int _started;
-        private volatile bool _ended;
 
         public PathListener(
             string devicePath,
             int productId,
             string modelName,
             Func<IReportStream> openStream,
+            TimeProvider time,
             Action<string, BatteryReading?> onStatusChanged,
             Action<string, PathListener> onEnded,
             ILogger logger
@@ -334,41 +405,59 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             _productId = productId;
             _modelName = modelName;
             _openStream = openStream;
+            _time = time;
             _onStatusChanged = onStatusChanged;
             _onEnded = onEnded;
             _logger = logger;
             _stopToken = _cts.Token;
+            _lastTouchedTicks = time.GetUtcNow().UtcTicks;
         }
 
-        public BatteryReading? LastReading
+        public Task Completion => _completed.Task;
+
+        public (BatteryReading? Reading, bool IsDisconnected) Snapshot()
         {
-            get
+            lock (_stateGate)
             {
-                lock (_stateGate)
-                {
-                    return _lastReading;
-                }
+                return (_lastReading, _isDisconnected);
             }
         }
 
-        public bool IsDisconnected
+        public bool TryTouch()
         {
-            get
+            lock (_stateGate)
             {
-                lock (_stateGate)
+                if (_retired)
                 {
-                    return _isDisconnected;
+                    return false;
                 }
+
+                _lastTouchedTicks = _time.GetUtcNow().UtcTicks;
+                return true;
             }
         }
 
-        public bool HasEnded => _ended;
+        public void MarkStale()
+        {
+            lock (_stateGate)
+            {
+                if (_lastReading is not null)
+                {
+                    _isDisconnected = true;
+                }
+            }
+        }
 
         public void Start()
         {
             if (Interlocked.Exchange(ref _started, 1) == 0)
             {
-                _ = Task.Run(RunLoop, CancellationToken.None);
+                _ = Task.Factory.StartNew(
+                    RunLoop,
+                    CancellationToken.None,
+                    TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default
+                );
             }
         }
 
@@ -377,9 +466,15 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             IReportStream? stream = null;
             try
             {
+                if (_stopToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 stream = _openStream();
                 _logger.Information(
-                    "Listening for battery updates from Keychron {Model} ({ProductId:X4}); level will appear on the next wake, reconnect or change.",
+                    "Listening for battery updates from Keychron {Model} ({ProductId:X4}); "
+                        + "level will appear on the next wake, reconnect or change.",
                     _modelName,
                     _productId
                 );
@@ -387,25 +482,19 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
                 while (!_stopToken.IsCancellationRequested)
                 {
                     var report = stream.Read(ReadSlice);
-                    if (report is null)
-                    {
-                        continue;
-                    }
-
-                    if (TryParseStatus(report) is { } status)
+                    if (report is not null && TryParseStatus(report) is { } status)
                     {
                         Apply(status);
                     }
+
+                    if (TryRetireIfIdle())
+                    {
+                        break;
+                    }
                 }
             }
-            catch (OperationCanceledException) when (_stopToken.IsCancellationRequested)
-            {
-                // Normal shutdown.
-            }
-            catch (ObjectDisposedException) when (_stopToken.IsCancellationRequested)
-            {
-                // Normal shutdown.
-            }
+            catch (OperationCanceledException) when (_stopToken.IsCancellationRequested) { }
+            catch (ObjectDisposedException) when (_stopToken.IsCancellationRequested) { }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
                 _logger.Debug(
@@ -417,10 +506,47 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             }
             finally
             {
-                _ended = true;
-                stream?.Dispose();
+                lock (_stateGate)
+                {
+                    _retired = true;
+                }
+
+                try
+                {
+                    stream?.Dispose();
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    _logger.Debug(
+                        exception,
+                        "Disposing Keychron stream on {Model} ({ProductId:X4}) failed.",
+                        _modelName,
+                        _productId
+                    );
+                }
+
                 _onEnded(_devicePath, this);
                 _cts.Dispose();
+                _completed.TrySetResult();
+            }
+        }
+
+        private bool TryRetireIfIdle()
+        {
+            lock (_stateGate)
+            {
+                if (_retired)
+                {
+                    return true;
+                }
+
+                if (_time.GetUtcNow().UtcTicks - _lastTouchedTicks >= ListenerIdleTimeout.Ticks)
+                {
+                    _retired = true;
+                    return true;
+                }
+
+                return false;
             }
         }
 
@@ -429,6 +555,11 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             bool changed;
             lock (_stateGate)
             {
+                if (_retired)
+                {
+                    return;
+                }
+
                 if (status.IsDisconnected)
                 {
                     changed = !_isDisconnected;
@@ -448,9 +579,13 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             }
         }
 
-        public void Dispose()
+            public void Dispose()
         {
-            _ended = true;
+            lock (_stateGate)
+            {
+                _retired = true;
+            }
+
             try
             {
                 _cts.Cancel();
@@ -460,6 +595,7 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             if (Volatile.Read(ref _started) == 0)
             {
                 _cts.Dispose();
+                _completed.TrySetResult();
             }
         }
     }
