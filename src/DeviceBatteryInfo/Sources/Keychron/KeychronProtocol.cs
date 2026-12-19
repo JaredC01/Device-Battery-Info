@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using DeviceBatteryInfo.Core;
 using DeviceBatteryInfo.Sources.Hid;
 using Serilog;
@@ -44,7 +43,6 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
     private readonly Dictionary<string, PathListener> _listeners = new(
         StringComparer.OrdinalIgnoreCase
     );
-    private readonly ConcurrentDictionary<Task, byte> _pendingWrites = new();
     private bool _disposed;
 
     internal KeychronProtocol()
@@ -110,11 +108,6 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
         if (channel.ProductId == G3CableProductId)
         {
             PrewarmDongleListeners(device);
-        }
-
-        if (_readings is { HasPendingWrite: true })
-        {
-            await _readings.FlushIfPendingAsync(cancellationToken).ConfigureAwait(false);
         }
 
         var (live, disconnected) = listener.Snapshot();
@@ -242,16 +235,6 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
         {
             listener.Dispose();
         }
-
-        var tasks = active.Select(l => l.Completion).Concat(_pendingWrites.Keys).ToArray();
-        if (tasks.Length > 0)
-        {
-            try
-            {
-                Task.WhenAll(tasks).Wait(TimeSpan.FromSeconds(1));
-            }
-            catch (AggregateException) { }
-        }
     }
 
     private PathListener EnsureListener(
@@ -327,14 +310,7 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
 
             if (reading is not null && _readings is { } store)
             {
-                var task = RememberQuietlyAsync(store, modelName, reading);
-                _pendingWrites[task] = 0;
-                _ = task.ContinueWith(
-                    t => _pendingWrites.TryRemove(t, out _),
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default
-                );
+                _ = RememberQuietlyAsync(store, modelName, reading);
             }
         }
 
@@ -381,9 +357,6 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
         private readonly Lock _stateGate = new();
         private readonly CancellationTokenSource _cts = new();
         private readonly CancellationToken _stopToken;
-        private readonly TaskCompletionSource _completed = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
         private BatteryReading? _lastReading;
         private bool _isDisconnected;
         private bool _retired;
@@ -412,8 +385,6 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             _stopToken = _cts.Token;
             _lastTouchedTicks = time.GetUtcNow().UtcTicks;
         }
-
-        public Task Completion => _completed.Task;
 
         public (BatteryReading? Reading, bool IsDisconnected) Snapshot()
         {
@@ -527,7 +498,6 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
 
                 _onEnded(_devicePath, this);
                 _cts.Dispose();
-                _completed.TrySetResult();
             }
         }
 
@@ -579,7 +549,7 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             }
         }
 
-            public void Dispose()
+        public void Dispose()
         {
             lock (_stateGate)
             {
@@ -595,7 +565,6 @@ internal sealed class KeychronProtocol : HidProtocol, IDisposable
             if (Volatile.Read(ref _started) == 0)
             {
                 _cts.Dispose();
-                _completed.TrySetResult();
             }
         }
     }

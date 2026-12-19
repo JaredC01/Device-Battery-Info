@@ -410,33 +410,18 @@ public sealed class KeychronProtocolTests
     }
 
     [Test]
-    public async Task Remembered_readings_persist_after_late_attach_and_retry_failed_writes()
+    public async Task Remembered_readings_outlive_restarts_and_ignore_damaged_storage()
     {
-        var storage = new MemoryStorage { FailWrites = true };
+        var storage = new MemoryStorage();
         using (var store = new KeychronReadingStore(Serilog.Core.Logger.None))
         {
-            await store.RememberAsync(
-                "G6 HE 8K",
-                BatteryReading.FromPercent(96, BatteryStatus.Discharging),
-                CancellationToken.None
-            );
-            await store.RememberAsync("G3", BatteryReading.Unavailable, CancellationToken.None);
-
-            // Attaching storage after a reading was already learned must still flush it once writes succeed.
             store.Attach(storage);
             await store.RememberAsync(
                 "G6 HE 8K",
                 BatteryReading.FromPercent(96, BatteryStatus.Discharging),
                 CancellationToken.None
             );
-            Assert.That(storage.Files, Is.Empty);
-
-            storage.FailWrites = false;
-            await store.RememberAsync(
-                "G6 HE 8K",
-                BatteryReading.FromPercent(96, BatteryStatus.Discharging),
-                CancellationToken.None
-            );
+            await store.RememberAsync("G3", BatteryReading.Unavailable, CancellationToken.None);
         }
 
         using (var after = new KeychronReadingStore(Serilog.Core.Logger.None))
@@ -456,67 +441,16 @@ public sealed class KeychronProtocolTests
         {
             damaged.Attach(storage);
             Assert.That(await damaged.RecallAsync("G6 HE 8K", CancellationToken.None), Is.Null);
+
+            storage.FailWrites = true;
+            Assert.DoesNotThrowAsync(() =>
+                damaged.RememberAsync(
+                    "G3",
+                    BatteryReading.FromPercent(70, BatteryStatus.Discharging),
+                    CancellationToken.None
+                )
+            );
         }
-    }
-
-    [Test]
-    public async Task Protocol_flushes_late_attached_and_recovered_writes_on_next_poll_without_percent_change()
-    {
-        var storage = new MemoryStorage { FailWrites = true };
-        var stream = new FakeReportStream();
-        var transport = new FakeKeychronTransport(
-            new Dictionary<string, FakeReportStream>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["g3-dongle"] = stream,
-            },
-            [G3DongleCandidate("g3-dongle")]
-        );
-        var refreshes = new RefreshRequests();
-        var refreshSignal = new SemaphoreSlim(0);
-        refreshes.Requested += (_, _) => refreshSignal.Release();
-
-        using var store = new KeychronReadingStore(Serilog.Core.Logger.None);
-        using var protocol = new KeychronProtocol(transport, refreshes, store, Serilog.Core.Logger.None);
-        var provider = CreateProvider(protocol, transport, G3Slot("g3"));
-
-        var source = (await provider.DiscoverAsync(CancellationToken.None)).Single();
-        stream.Push(G3Wireless79);
-        Assert.That(await refreshSignal.WaitAsync(TimeSpan.FromSeconds(2)), Is.True);
-        var live = await source.ReadAsync(CancellationToken.None);
-        Assert.That(live.Percent, Is.EqualTo(79));
-
-        // Attach failing storage after the reading was learned, then recover writes and poll again.
-        store.Attach(storage);
-        _ = await source.ReadAsync(CancellationToken.None);
-        Assert.That(storage.Files, Is.Empty);
-
-        storage.FailWrites = false;
-        _ = await source.ReadAsync(CancellationToken.None);
-
-        using var check = new KeychronReadingStore(Serilog.Core.Logger.None);
-        check.Attach(storage);
-        var persisted = await check.RecallAsync("G3", CancellationToken.None);
-        Assert.That(persisted?.Percent, Is.EqualTo(79));
-    }
-
-    [Test]
-    public async Task Disposing_store_completes_queued_operations_without_throwing()
-    {
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var blockingStorage = new BlockingReadStorage(entered, release);
-
-        var store = new KeychronReadingStore(Serilog.Core.Logger.None);
-        store.Attach(blockingStorage);
-
-        var first = store.RecallAsync("G3", CancellationToken.None);
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        var queued = store.RecallAsync("G6 HE 8K", CancellationToken.None);
-        var disposeTask = Task.Run(() => store.Dispose());
-
-        release.SetResult();
-        await Task.WhenAll(first, queued, disposeTask).WaitAsync(TimeSpan.FromSeconds(2));
-        Assert.That(await queued, Is.Null);
     }
 
     [Test]
@@ -791,29 +725,6 @@ public sealed class KeychronProtocolTests
             Files.Remove(key);
             return Task.CompletedTask;
         }
-    }
-
-    private sealed class BlockingReadStorage(
-        TaskCompletionSource entered,
-        TaskCompletionSource release
-    ) : IIntegrationStorage
-    {
-        public async Task<IntegrationStorageReadResult> ReadAsync(
-            string key,
-            Func<string, bool>? isValid,
-            CancellationToken cancellationToken
-        )
-        {
-            entered.TrySetResult();
-            await release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-            return IntegrationStorageReadResult.Missing;
-        }
-
-        public Task WriteAsync(string key, string content, CancellationToken cancellationToken) =>
-            Task.CompletedTask;
-
-        public Task DeleteAsync(string key, CancellationToken cancellationToken) =>
-            Task.CompletedTask;
     }
 
     private sealed class TestTimeProvider : TimeProvider

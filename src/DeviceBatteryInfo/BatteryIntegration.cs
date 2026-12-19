@@ -109,7 +109,6 @@ public sealed partial class BatteryIntegration(
         DetachBatteryCatalog();
         _kdeConnectAddresses.Detach();
         _keychronReadings.Detach();
-        _lastEventReadings.Clear();
         _context = null;
         _sink = null;
         _catalogDevices = null;
